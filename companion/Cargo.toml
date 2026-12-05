@@ -29,11 +29,11 @@ ureq = { version = "3", features = ["json"] }
 # The tray icon and its menu, and the folder picker: Windows' tray, a Mac's menu bar.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 rfd = "0.18"
-tray-icon = "0.26"
+tray-icon = "0.27"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_GdiPlus",
