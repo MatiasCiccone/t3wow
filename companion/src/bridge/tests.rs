@@ -5554,6 +5554,18 @@ fn said(position: u64, kind: &str, text: &str) -> Value {
     json!({ "position": position, "itemId": format!("i{position}"), "type": kind, "status": "completed", "text": text, "updatedAt": "2026-11-06T10:00:30Z" })
 }
 
+/// A question's item as T3 0.1.14 reads it (`turnItemText`): while it waits, its questions as
+/// a JSON array; once answered, an object with the answers by question id first.
+fn question_item(position: u64, questions: &Value, answers: Option<Value>) -> Value {
+    let (status, text) = match answers {
+        None => ("running", questions.clone()),
+        Some(answers) => ("completed", json!({ "answers": answers, "questions": questions })),
+    };
+    let mut item = said(position, "user_input_request", &serde_json::to_string_pretty(&text).unwrap());
+    item["status"] = json!(status);
+    item
+}
+
 /// Thread t1 open in a game that draws rows: you asked, it thought, said something, used
 /// three tools, said something else and used one more.
 fn work_rig(start_ms: i64, status: &str) -> Rig {
@@ -5683,11 +5695,21 @@ fn a_question_row_shows_what_was_asked_and_what_you_answered() {
     let call = json!({ "toolName": "AskUserQuestion", "input": {}, "output": { "questions": questions, "answers": { "Merge it now?": "not yet" } } });
     let items = vec![
         json!({ "type": "dynamic_tool", "text": serde_json::to_string_pretty(&call).unwrap() }),
-        json!({ "type": "user_input_request", "text": serde_json::to_string_pretty(&questions).unwrap() }),
+        question_item(4, &questions, Some(json!({ "Merge it now?": "not yet" }))),
     ];
     assert_eq!(detail_segments(&items), vec![json!("Merge it now?\n• Yes\n• No\n\nYou answered: not yet")]);
     assert_eq!(question_start("[\n  {\n    \"id\": \"Is this \\\"ok\\\" with you?\","), "Is this \"ok\" with you?");
     assert_eq!(question_start("[\n  {\n    \"id\": \"q1\","), "Asked a question");
+}
+
+#[test]
+fn an_answered_question_with_no_tool_call_shows_what_you_answered_from_t3() {
+    // As Codex asks: slug ids, which T3 0.1.14 keys the answers by.
+    let questions = json!([{ "id": "fruit", "header": "Fruit", "question": "Which fruit?", "options": [{ "label": "Papaya", "description": "" }, { "label": "Mango", "description": "" }] }]);
+    assert_eq!(detail_segments(&[question_item(4, &questions, Some(json!({ "fruit": "Papaya" })))]), vec![json!("Which fruit?\n• Papaya\n• Mango\n\nYou answered: Papaya")]);
+    assert_eq!(detail_segments(&[question_item(4, &questions, None)]), vec![json!("Which fruit?\n• Papaya\n• Mango")]);
+    // An optional question left alone: T3 keeps an empty answer for it.
+    assert_eq!(detail_segments(&[question_item(4, &questions, Some(json!({ "fruit": "" })))]), vec![json!("Which fruit?\n• Papaya\n• Mango")]);
 }
 
 fn in_run(mut item: Value, run: &str) -> Value {
@@ -5944,8 +5966,7 @@ fn a_question_stays_out_of_the_fold_with_what_you_answered_and_when() {
     let call = json!({ "toolName": "AskUserQuestion", "input": {}, "output": { "questions": questions, "answers": { "Merge it now?": "not yet" } } });
     let mut asked = tool_item(3, "AskUserQuestion", None);
     asked["text"] = json!(serde_json::to_string_pretty(&call).unwrap());
-    let mut request = in_run(said(4, "user_input_request", ""), "r1");
-    request["text"] = json!(serde_json::to_string_pretty(&questions).unwrap());
+    let request = in_run(question_item(4, &questions, Some(json!({ "Merge it now?": "not yet" }))), "r1");
     let mut activity = a_turn();
     activity.pop();
     activity.push(in_run(asked, "r1"));
@@ -5961,6 +5982,30 @@ fn a_question_stays_out_of_the_fold_with_what_you_answered_and_when() {
     assert_eq!(question["w"]["q"], json!({ "a": "not yet", "at": iso_seconds("2026-11-06T10:00:30Z") }));
     let answer_reads = rig.t3.calls_to("t3_thread_read").into_iter().filter(|a| a["limit"] == 2).count();
     assert_eq!(answer_reads, 1);
+}
+
+#[test]
+fn an_answered_question_with_a_slug_id_and_no_tool_call_shows_its_words_and_your_answer() {
+    let question = "Which fruit should the kiwi chart compare against?";
+    // An id that is "question" comes first, among the answers, in the item's text.
+    let questions = json!([{ "id": "question", "header": "Fruit", "question": question, "options": [{ "label": "Papaya", "description": "" }] }]);
+    // Typed, and long enough that the scan's 200 characters of the item end before the question.
+    let answer = "Papaya, with mango beside it in a lighter shade so that both read well against the kiwi bars";
+    let mut activity = a_turn();
+    activity.pop();
+    // Still under way, so each scan reads the question again.
+    activity[1]["status"] = json!("running");
+    activity.push(in_run(question_item(4, &questions, Some(json!({ "question": answer }))), "r1"));
+    activity.push(in_run(said(5, "assistant_message", "all done"), "r1"));
+    let mut rig = fold_rig(62_100_000, "completed", activity, json!([run_of("r1", "completed")]));
+    for minute in [4, 5] {
+        rig.advance(5_000);
+        rig.t3.set("completed", &format!("2026-11-06T10:0{minute}:00Z"));
+        rig.bridge.tick();
+        let items = view_items(&rig);
+        let row = items.iter().find(|i| i["w"]["q"].is_object()).unwrap_or_else(|| panic!("{items:?}"));
+        assert_eq!((row["x"].clone(), row["w"]["q"]["a"].clone()), (json!(question), json!(answer)), "{row}");
+    }
 }
 
 #[test]
