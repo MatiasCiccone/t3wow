@@ -405,11 +405,19 @@ pub fn preset_choice(preset: &Value, now: i64, zone: &Zone) -> Option<Choice> {
     }
 }
 
-/// The choices to offer at `now`, soonest first, without two that land on the same minute.
+/// T3's Snooze > Indefinitely (0.1.14): a wake so far out it never comes, so the thread
+/// sleeps until woken by hand (or early, on an approval, a question, an error or a message).
+pub const INDEFINITE_KEY: &str = "indefinite";
+/// 9999-12-31T23:59:59.000Z, T3's INDEFINITE_SNOOZE_UNTIL.
+pub const INDEFINITE_UNTIL: i64 = 253_402_300_799;
+
+/// The choices to offer at `now`, soonest first, without two that land on the same minute,
+/// then Indefinitely, which T3's menu always ends with.
 pub fn choices(presets: &[Value], now: i64, zone: &Zone) -> Vec<Choice> {
     let mut list: Vec<Choice> = presets.iter().take(MAX_PRESETS).filter_map(|p| preset_choice(p, now, zone)).collect();
     list.sort_by_key(|c| c.until);
     list.dedup_by_key(|c| c.until.div_euclid(60));
+    list.push(Choice { key: INDEFINITE_KEY.into(), label: "Indefinitely".into(), when: None, until: INDEFINITE_UNTIL });
     list
 }
 
@@ -553,6 +561,7 @@ mod tests {
                 ("at:today:18:00", "This evening", Some("6:00 PM")),
                 ("at:tomorrow:09:00", "Tomorrow", Some("9:00 AM")),
                 ("at:monday:09:00", "Next week", Some("Mon 9:00 AM")),
+                ("indefinite", "Indefinitely", None),
             ]
         );
         assert_eq!(list[2].until, local(2026, 11, 10, 18, 0) - OFFSET);
@@ -574,12 +583,14 @@ mod tests {
             json!({ "kind": "after", "minutes": 30 }),
         ];
         let labels: Vec<String> = choices(&presets, now(), &zone).into_iter().map(|c| c.label).collect();
-        // Two land on 16:30: the first listed stays. Tuesday is today, so next week's.
-        assert_eq!(labels, vec!["In 90 minutes", "In 2 hours", "Friday", "Next Tuesday"]);
+        // Two land on 16:30: the first listed stays. Tuesday is today, so next week's. Past
+        // T3's eight, Indefinitely still ends the menu, as in T3 0.1.14.
+        assert_eq!(labels, vec!["In 90 minutes", "In 2 hours", "Friday", "Next Tuesday", "Indefinitely"]);
         for bad in [json!({ "kind": "at", "day": "today", "time": "25:00" }), json!({ "kind": "at", "day": "today", "time": "+1:00" }), json!(null), json!({ "kind": "after", "minutes": 43_201 })] {
             assert_eq!(preset_choice(&bad, now(), &zone), None, "{bad}");
         }
-        assert_eq!(choices(&fixed_presets(), now(), &zone).into_iter().map(|c| c.label).collect::<Vec<_>>(), vec!["In 1 hour", "In 4 hours", "In 1 day", "In 7 days"]);
+        assert_eq!(choices(&fixed_presets(), now(), &zone).into_iter().map(|c| c.label).collect::<Vec<_>>(), vec!["In 1 hour", "In 4 hours", "In 1 day", "In 7 days", "Indefinitely"]);
+        assert_eq!(choices(&[], now(), &zone).into_iter().map(|c| c.key).collect::<Vec<_>>(), vec![INDEFINITE_KEY]);
     }
 
     #[test]

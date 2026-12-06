@@ -3043,12 +3043,13 @@ impl Bridge {
                     self.note(if kind == "settle" { "Settled." } else { "Moved back to open." });
                 }
                 // A time typed in the game ("at": "fri 3pm"), or one of the presets it was
-                // offered ("k": "at:today:18:00"), read on this PC's clock. The game hears
-                // either way, so a typed time it couldn't read stays in its box.
+                // offered ("k": "at:today:18:00", or "indefinite"), read on this PC's clock.
+                // The game hears either way, so a typed time it couldn't read stays in its box.
                 "snooze" if !id.is_empty() && (command["at"].is_string() || command["k"].is_string()) => {
                     let now = self.now_seconds();
                     let until = match command["at"].as_str() {
                         Some(typed) => crate::snooze::resolve_typed(typed, now, &*self.zone, MAX_SNOOZE_MINUTES).map_err(|e| T3Error::Other(e.message(typed)))?,
+                        None if command["k"] == crate::snooze::INDEFINITE_KEY => crate::snooze::INDEFINITE_UNTIL,
                         None => crate::snooze::preset_from_key(str_of(&command["k"]))
                             .and_then(|preset| crate::snooze::preset_choice(&preset, now, &*self.zone))
                             .map(|choice| choice.until)
@@ -3056,7 +3057,11 @@ impl Bridge {
                             .ok_or_else(|| T3Error::Other("that snooze time has passed: pick another".into()))?,
                     };
                     self.client.call("t3_thread_organize", with_args(json!({ "action": "snooze", "threadId": id, "snoozedUntil": iso_from_seconds(until) }), &env_arg))?;
-                    self.note(&format!("Snoozed until {}.", crate::snooze::describe(until, now, &*self.zone)));
+                    if until == crate::snooze::INDEFINITE_UNTIL {
+                        self.note("Snoozed indefinitely.");
+                    } else {
+                        self.note(&format!("Snoozed until {}.", crate::snooze::describe(until, now, &*self.zone)));
+                    }
                     acked = true;
                 }
                 // An older addon says for how long; T3 takes the time it ends.
