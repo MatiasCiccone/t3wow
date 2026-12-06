@@ -3714,23 +3714,29 @@ return "ok"
 test("Snooze offers the companion's presets and Custom…, a typed time it reads on the PC's clock", () => {
   run(`
 local thread = { e = 1, id = "t1", t = "Thread", s = "completed", set = false, at = time(), p = "" }
-local SNZ = { { k = "after:60", l = "In 1 hour" }, { k = "at:today:18:00", l = "This evening", w = "6:00 PM" } }
+-- Indefinitely, which T3 0.1.14 always lists last, has no time beside it.
+local SNZ = { { k = "after:60", l = "In 1 hour" }, { k = "at:today:18:00", l = "This evening", w = "6:00 PM" }, { k = "indefinite", l = "Indefinitely" } }
 inboxWith(ENVS, { threads = { thread }, snz = SNZ })
 local row = hoverRow("t1")
 row.snoozeAction.scripts.OnClick(row.snoozeAction, "LeftButton")
 local list = T3WoWDropdownList
 local names = {}
 for _, r in ipairs(list.rows) do if r.shown then names[#names + 1] = r.text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") end end
-assert(table.concat(names, "|") == "In 1 hour|This evening  6:00 PM|Custom…", table.concat(names, "|"))
+assert(table.concat(names, "|") == "In 1 hour|This evening  6:00 PM|Indefinitely|Custom…", table.concat(names, "|"))
 -- A preset goes by its name: the companion works out when, on the PC's clock.
 list.rows[2].scripts.OnClick(list.rows[2], "LeftButton")
 assert(sent().t == "snooze" and sent().id == "t1" and sent().k == "at:today:18:00" and sent().mn == nil, "bad preset")
+inboxWith(ENVS, { threads = { thread }, snz = SNZ })
+row = hoverRow("t1")
+row.snoozeAction.scripts.OnClick(row.snoozeAction, "LeftButton")
+list.rows[3].scripts.OnClick(list.rows[3], "LeftButton")
+assert(sent().t == "snooze" and sent().k == "indefinite" and sent().mn == nil, "bad indefinite snooze")
 
 -- Custom… opens a box over the list for a typed time.
 inboxWith(ENVS, { threads = { thread }, snz = SNZ })
 row = hoverRow("t1")
 row.snoozeAction.scripts.OnClick(row.snoozeAction, "LeftButton")
-list.rows[3].scripts.OnClick(list.rows[3], "LeftButton")
+list.rows[4].scripts.OnClick(list.rows[4], "LeftButton")
 local box, edit = T3WoWSnoozeBox, T3WoWSnoozeTime
 assert(box.shown and box.title.text == 'Snooze "Thread" until', tostring(box.title.text))
 assert(box.message.text:find("fri 3pm", 1, true), "no hint")
@@ -3761,12 +3767,12 @@ assert(not box.shown, "the box stayed after the snooze went through")
 -- Escape closes it; Read-only refuses in the box.
 row = hoverRow("t1")
 row.snoozeAction.scripts.OnClick(row.snoozeAction, "LeftButton")
-list.rows[3].scripts.OnClick(list.rows[3], "LeftButton")
+list.rows[4].scripts.OnClick(list.rows[4], "LeftButton")
 assert(box.shown and edit.text == "", "a fresh box keeps the last time")
 edit.scripts.OnEscapePressed(edit)
 assert(not box.shown, "Escape didn't close it")
 row.snoozeAction.scripts.OnClick(row.snoozeAction, "LeftButton")
-list.rows[3].scripts.OnClick(list.rows[3], "LeftButton")
+list.rows[4].scripts.OnClick(list.rows[4], "LeftButton")
 inboxWith(ENVS, { threads = { thread }, snz = SNZ, trust = "readonly" })
 edit:SetText("5pm")
 edit.scripts.OnEnterPressed(edit)

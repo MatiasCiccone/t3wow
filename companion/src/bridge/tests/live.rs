@@ -565,6 +565,14 @@ fn live_a_thread_from_the_game_round_trips() {
     live.expect_no_failure(s);
     assert_eq!(live.thread(&id)["snoozed"], false, "T3 didn't unsnooze it");
     live.wait("the unsnooze in the game's list", STATE_TIMEOUT, |live| live.row(&id)["sn"].is_null());
+    // Snooze > Indefinitely, from T3 0.1.14: a wake in 9999.
+    let s = live.command(json!({ "t": "snooze", "id": id, "k": "indefinite" }));
+    assert_eq!(live.outcome(s)["ok"], true, "the indefinite snooze was refused");
+    assert_eq!(live.thread(&id)["snoozedUntil"], "9999-12-31T23:59:59.000Z", "T3 didn't snooze it indefinitely");
+    live.wait("the indefinite snooze in the game's list", STATE_TIMEOUT, |live| live.row(&id)["sn"] == true);
+    let s = live.command(json!({ "t": "unsnooze", "id": id }));
+    live.expect_no_failure(s);
+    live.wait("the wake in the game's list", STATE_TIMEOUT, |live| live.row(&id)["sn"].is_null());
 
     let s = live.command(json!({ "t": "settle", "id": id }));
     live.expect_no_failure(s);

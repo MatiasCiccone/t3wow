@@ -199,6 +199,11 @@ impl T3 for FakeT3 {
             }
         }
         let now = self.clock.lock().unwrap().as_ref().map_or(0, |clock| *clock.lock().unwrap());
+        // As T3: a snooze whose wake has passed has ended.
+        for t in self.threads.lock().unwrap().iter_mut().filter(|t| t["snoozedUntil"].as_str().is_some_and(|until| iso_seconds(until) * 1000 <= now)) {
+            t["snoozed"] = json!(false);
+            t["snoozedUntil"] = Value::Null;
+        }
         let due = self.generating.lock().unwrap().take_if(|(_, _, at)| *at <= now);
         if let Some((id, title, _)) = due {
             if let Some(thread) = self.threads.lock().unwrap().iter_mut().find(|t| t["threadId"] == id.as_str()) {
@@ -429,6 +434,21 @@ impl T3 for FakeT3 {
                 }
                 _ => json!({ "sequence": 1 }),
             },
+            // As T3: a wake that isn't ahead is refused, a snoozed thread lists as snoozed
+            // until its wake (Snooze > Indefinitely, from T3 0.1.14, wakes in 9999; see the
+            // top of `call`), and a wake by hand ends it.
+            "t3_thread_organize" if args["action"] == "snooze" || args["action"] == "unsnooze" => {
+                let snoozed = args["action"] == "snooze";
+                let until = str_of(&args["snoozedUntil"]).to_string();
+                if snoozed && iso_seconds(&until) * 1000 <= now {
+                    return Err(T3Error::Other(format!("Thread {} snooze wake time {until} is not in the future.", str_of(&args["threadId"]))));
+                }
+                if let Some(t) = self.threads.lock().unwrap().iter_mut().find(|t| t["threadId"] == args["threadId"]) {
+                    t["snoozed"] = json!(snoozed);
+                    t["snoozedUntil"] = if snoozed { json!(until) } else { Value::Null };
+                }
+                json!({ "sequence": 1 })
+            }
             _ => json!({}),
         })
     }
@@ -3194,6 +3214,35 @@ fn a_typed_snooze_is_read_on_this_pcs_clock_and_one_it_cant_read_goes_back_to_th
 }
 
 #[test]
+fn snooze_indefinitely_asks_t3_for_its_wake_in_9999_and_the_thread_stays_snoozed() {
+    assert_eq!(iso_from_seconds(crate::snooze::INDEFINITE_UNTIL), "9999-12-31T23:59:59.000Z", "T3's INDEFINITE_SNOOZE_UNTIL");
+    let mut rig = rig_on_tuesday_afternoon();
+    rig.t3.threads.lock().unwrap().push(json!({ "threadId": "t2", "projectId": "p1", "title": "Later", "status": "completed", "settled": false, "updatedAt": "2026-11-06T10:00:00Z" }));
+    rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [
+        { "s": 1, "t": "ui", "o": true },
+        { "s": 2, "t": "snooze", "e": "local", "id": "t1", "k": "indefinite" },
+        { "s": 3, "t": "snooze", "e": "local", "id": "t2", "k": "after:60" },
+    ] }));
+    rig.bridge.tick();
+    let calls = rig.t3.calls_to("t3_thread_organize");
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0], json!({ "action": "snooze", "threadId": "t1", "snoozedUntil": "9999-12-31T23:59:59.000Z", "environmentId": "local" }));
+    let snapshot = rig.bridge.snapshot();
+    let outcome = snapshot["out"].as_array().unwrap().iter().find(|o| o["s"] == 2).cloned().unwrap_or_else(|| panic!("no outcome: {snapshot}"));
+    assert_eq!(outcome["ok"], true, "{outcome}");
+    assert!(snapshot["notes"].to_string().contains("Snoozed indefinitely."), "{}", snapshot["notes"]);
+    // A year on, past the longest snooze the game may type, it is still snoozed; the hour's
+    // snooze beside it has ended.
+    let snoozed = |rig: &Rig, id: &str| rig.bridge.snapshot()["threads"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap()["sn"] == true;
+    rig.advance(61_000);
+    rig.bridge.tick();
+    assert!(snoozed(&rig, "t1") && snoozed(&rig, "t2"), "{}", rig.bridge.snapshot()["threads"]);
+    rig.advance(400 * 86_400_000);
+    rig.bridge.tick();
+    assert!(snoozed(&rig, "t1") && !snoozed(&rig, "t2"), "{}", rig.bridge.snapshot()["threads"]);
+}
+
+#[test]
 fn the_game_offers_t3s_snooze_presets_when_this_pc_can_read_them() {
     let presets = |settings: Option<Value>| {
         let mut rig = rig_on_tuesday_afternoon();
@@ -3208,7 +3257,7 @@ fn the_game_offers_t3s_snooze_presets_when_this_pc_can_read_them() {
     };
     // A T3 whose settings aren't on this PC: the four the game always offered.
     let keys: Vec<Value> = presets(None).as_array().unwrap().iter().map(|c| c["k"].clone()).collect();
-    assert_eq!(keys, vec!["after:60", "after:240", "after:1440", "after:10080"]);
+    assert_eq!(keys, vec!["after:60", "after:240", "after:1440", "after:10080", "indefinite"]);
     // This PC's T3, its presets as they came: T3's defaults, labelled as in its menu.
     assert_eq!(presets(Some(json!({ "defaultAutoPull": true }))), json!([
         { "k": "after:60", "l": "In 1 hour" },
@@ -3216,12 +3265,14 @@ fn the_game_offers_t3s_snooze_presets_when_this_pc_can_read_them() {
         { "k": "at:today:18:00", "l": "This evening", "w": "6:00 PM" },
         { "k": "at:tomorrow:09:00", "l": "Tomorrow", "w": "9:00 AM" },
         { "k": "at:monday:09:00", "l": "Next week", "w": "Mon 9:00 AM" },
+        { "k": "indefinite", "l": "Indefinitely" },
     ]));
     // Changed in T3's Settings > Snooze options.
     let changed = json!({ "snoozePresets": [{ "kind": "at", "day": "friday", "time": "15:00" }, { "kind": "after", "minutes": 45 }] });
     assert_eq!(presets(Some(changed)), json!([
         { "k": "after:45", "l": "In 45 minutes" },
         { "k": "at:friday:15:00", "l": "Friday", "w": "3:00 PM" },
+        { "k": "indefinite", "l": "Indefinitely" },
     ]));
 }
 
