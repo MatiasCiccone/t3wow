@@ -1578,6 +1578,27 @@ fn push_code(out: &mut Vec<Value>, left: &mut usize, text: &str) {
     }
 }
 
+/// A user_input_request's questions from its text, and its answers: none while it waits
+/// (the text is the questions), by question id once answered (T3 0.1.14 on: an object).
+fn asked_and_answered(text: &str) -> (Vec<Value>, Value) {
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Array(questions)) => (questions, Value::Null),
+        Ok(Value::Object(mut answered)) => match (answered.remove("questions"), answered.remove("answers")) {
+            (Some(Value::Array(questions)), answers) => (questions, answers.unwrap_or_default()),
+            _ => (Vec::new(), Value::Null),
+        },
+        _ => (Vec::new(), Value::Null),
+    }
+}
+
+/// What you answered `question`: T3's questions have ids, which it keys answers by;
+/// AskUserQuestion's have none, and its answers are keyed by the question's words. An
+/// optional question left alone has an empty answer.
+fn answer_to<'a>(question: &Value, answers: &'a Value) -> Option<&'a str> {
+    let key = question["id"].as_str().or(question["question"].as_str())?;
+    answers[key].as_str().filter(|answer| !answer.is_empty())
+}
+
 /// The questions of a row, each with its options and what you answered.
 fn question_segments(questions: &[Value], answers: &Value) -> Vec<Value> {
     questions
@@ -1588,7 +1609,7 @@ fn question_segments(questions: &[Value], answers: &Value) -> Vec<Value> {
             for option in question["options"].as_array().into_iter().flatten() {
                 text.push_str(&format!("\n• {}", plain(str_of(&option["label"]), 200)));
             }
-            if let Some(answer) = answers[asked].as_str() {
+            if let Some(answer) = answer_to(question, answers) {
                 text.push_str(&format!("\n\nYou answered: {}", plain(answer, 2000)));
             }
             json!(text)
@@ -1604,8 +1625,8 @@ fn detail_segments(items: &[Value]) -> Vec<Value> {
         if let Some(call) = asked {
             return question_segments(call["output"]["questions"].as_array().map(Vec::as_slice).unwrap_or_default(), &call["output"]["answers"]);
         }
-        let questions = serde_json::from_str::<Value>(str_of(&request["text"])).unwrap_or(Value::Null);
-        return question_segments(questions.as_array().map(Vec::as_slice).unwrap_or_default(), &Value::Null);
+        let (questions, answers) = asked_and_answered(str_of(&request["text"]));
+        return question_segments(&questions, &answers);
     }
     let mut out = Vec::new();
     let mut left = DETAIL_CHARS;
@@ -4995,6 +5016,10 @@ impl Bridge {
                     Some(known) => {
                         work.answer = known.answer.take();
                         work.answered = known.answered;
+                        // Its words, from the answer's read: the scan's 200 characters may end before them.
+                        if known.answered {
+                            work.label = std::mem::take(&mut known.label);
+                        }
                         *known = work;
                     }
                     None => cache.work.push(work),
@@ -5160,17 +5185,30 @@ impl Bridge {
         Ok(())
     }
 
-    /// What you answered the question at `position`: its AskUserQuestion call comes just
-    /// before it. Read once; a provider with no such call shows the question alone.
+    /// What you answered the question at `position`, read once with the question whole: its
+    /// AskUserQuestion call just before it has the answers, or (T3 0.1.14 on) the question's
+    /// own item does. On an older T3, a provider with no such call shows the question alone.
     fn read_view_answer(&mut self, position: u64) -> Result<(), T3Error> {
         let Some(read) = self.view_read() else { return Ok(()) };
         let View { env, id, .. } = read.view.clone();
         let args = json!({ "threadId": id, "view": "activity", "afterPosition": from_after(position.checked_sub(2)), "limit": 2, "maxCharsPerItem": DETAIL_CHARS });
         let result = self.client.call("t3_thread_read", with_args(args, &self.env_arg(&env)))?;
-        let call = result["items"].as_array().into_iter().flatten().filter_map(|item| serde_json::from_str::<Value>(str_of(&item["text"])).ok()).find(|call| call["toolName"] == "AskUserQuestion");
-        let answer = call.and_then(|call| call["output"]["answers"].as_object().map(|answers| answers.values().filter_map(Value::as_str).map(|a| plain(a, 200)).collect::<Vec<_>>().join(" · ")));
+        let items = result["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let call = items.iter().filter_map(|item| serde_json::from_str::<Value>(str_of(&item["text"])).ok()).find(|call| call["toolName"] == "AskUserQuestion");
+        let request = items.iter().find(|item| item["position"] == position && item["type"] == "user_input_request");
+        let (questions, answers) = request.map(|item| asked_and_answered(str_of(&item["text"]))).unwrap_or_default();
+        let answer = match call.as_ref().and_then(|call| call["output"]["answers"].as_object()) {
+            Some(answers) => answers.values().filter_map(Value::as_str).map(|a| plain(a, 200)).collect::<Vec<_>>().join(" · "),
+            None => questions.iter().filter_map(|question| answer_to(question, &answers)).map(|a| plain(a, 200)).collect::<Vec<_>>().join(" · "),
+        };
+        // Its words from the parsed question, not question_start's search of the raw text,
+        // where an id that is "question" comes first, among the answers.
+        let words = questions.first().and_then(|question| question["question"].as_str().or(question["id"].as_str().filter(|id| id.contains(' '))));
         if let Some(found) = self.scan.as_mut().and_then(|scan| scan.work.iter_mut().find(|w| w.position == position)) {
-            found.answer = answer.filter(|a| !a.is_empty());
+            if let Some(words) = words {
+                found.label = plain(words, WORK_LABEL_CHARS);
+            }
+            found.answer = Some(answer).filter(|a| !a.is_empty());
             found.answered = true;
         }
         Ok(())
