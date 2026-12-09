@@ -1641,6 +1641,77 @@ fn pointed_at_another_server_the_old_servers_threads_and_open_thread_go() {
     assert!(rig.bridge.status().t3_ok);
 }
 
+fn sends_from(first: u64, last: u64) -> Vec<Value> {
+    (first..=last).map(|s| json!({ "s": s, "t": "send", "id": "t1", "m": format!("message {s}") })).collect()
+}
+
+#[test]
+fn a_frame_from_an_earlier_ui_session_runs_nothing_again() {
+    let mut rig = Rig::new(10_000_000);
+    let old = json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": sends_from(1, 3) });
+    rig.frame(old.clone());
+    rig.bridge.tick();
+    // A /reload: the next session goes on from 4.
+    rig.frame(json!({ "k": "c1", "u": "ui2", "n": 0, "l": 4, "q": sends_from(4, 4) }));
+    rig.bridge.tick();
+    assert_eq!(rig.t3.calls_to("t3_thread_send").len(), 4);
+
+    // The earlier session's frame again (read late, or played back): what it sent ran already.
+    rig.frame(old.clone());
+    rig.bridge.tick();
+    assert_eq!(rig.t3.calls_to("t3_thread_send").len(), 4);
+    // Back to the current session: it goes on from where it got too.
+    rig.frame(json!({ "k": "c1", "u": "ui2", "n": 0, "l": 5, "q": sends_from(4, 5) }));
+    rig.bridge.tick();
+    let sent = rig.t3.calls_to("t3_thread_send");
+    assert_eq!(sent.len(), 5);
+    assert_eq!(sent[4]["message"], "message 5");
+
+    // Nor after the companion restarts: the sessions left are saved with the rest.
+    let saved = serde_json::to_string(&rig.bridge.link).unwrap();
+    let mut restarted = Rig::new(10_010_000);
+    restarted.bridge.link = serde_json::from_str(&saved).unwrap();
+    restarted.frame(old);
+    restarted.bridge.tick();
+    assert!(restarted.t3.calls_to("t3_thread_send").is_empty());
+}
+
+#[test]
+fn a_session_followed_again_after_another_process_or_an_unsigned_strip_keeps_its_count() {
+    let mut rig = Rig::new(10_000_000);
+    let frame = json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": sends_from(1, 2) });
+    rig.frame(frame.clone());
+    rig.bridge.tick();
+    // The capture saw another process, then another addon's strip named sessions of its
+    // own, more than are remembered, numbered from 0, before the game loaded the ack.
+    rig.bridge.on_capture(CaptureMessage::Wow(Some("456@1".into())));
+    rig.signer = None;
+    for n in 0..20 {
+        rig.frame(json!({ "k": "c1", "u": format!("x{n}"), "n": 0, "l": 1, "q": [{ "s": 0, "t": "ui", "o": true }] }));
+        rig.bridge.tick();
+    }
+    rig.signer = Some(TEST_KEY);
+    rig.frame(frame);
+    rig.bridge.tick();
+    assert_eq!(rig.t3.calls_to("t3_thread_send").len(), 2, "nothing runs twice");
+    assert_eq!(rig.bridge.link.acked["c1"], 2);
+}
+
+#[test]
+fn a_command_that_runs_after_its_session_was_left_still_counts_for_it() {
+    let mut rig = Rig::new(10_000_000);
+    let frame = json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": sends_from(1, 2) });
+    rig.frame(frame.clone());
+    // Another process shows up before the commands run.
+    rig.bridge.on_capture(CaptureMessage::Wow(Some("456@1".into())));
+    rig.bridge.tick();
+    assert_eq!(rig.t3.calls_to("t3_thread_send").len(), 2);
+    rig.frame(frame);
+    rig.bridge.tick();
+    assert_eq!(rig.t3.calls_to("t3_thread_send").len(), 2, "nothing runs twice");
+    assert_eq!(rig.bridge.link.acked["c1"], 2, "and the game hears they ran");
+}
+
 #[test]
 fn after_a_game_crash_rolls_command_numbers_back_new_commands_still_run() {
     let mut rig = Rig::new(10_000_000);
