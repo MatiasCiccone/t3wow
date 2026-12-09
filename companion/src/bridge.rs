@@ -775,7 +775,29 @@ pub struct LinkState {
     /// `FRESH_KEPT`. T3 draws its New session line above such a message, but its read
     /// doesn't say which ones they are (T3 Code 0.1.9), so only this marks them.
     pub fresh_messages: Vec<String>,
+    /// The signed UI sessions followed before the current one, oldest first, at most `LEFT_KEPT`,
+    /// with how far their commands got. A frame from one of them again (read late, played
+    /// back, or after the capture saw another process) goes on from there: counted afresh,
+    /// it would run its commands again.
+    pub left_sessions: Vec<LeftSession>,
+    /// Whether the current UI session drew a signed frame. Only such a session is remembered
+    /// when left: an unsigned one can only read, and another addon's strip could name any
+    /// number of them and push the game's own sessions out.
+    pub session_signed: bool,
 }
+
+/// A UI session the companion followed and then left.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LeftSession {
+    pub client_key: String,
+    pub ui_session: String,
+    /// Its highest command that ran.
+    pub acked: u64,
+}
+
+/// How many UI sessions left are remembered.
+const LEFT_KEPT: usize = 16;
 
 /// How many threads started from the game are remembered.
 const STARTED_KEPT: usize = 500;
@@ -816,6 +838,9 @@ impl Default for LinkState {
             images_shown: Vec::new(),
             started_threads: Vec::new(),
             fresh_messages: Vec::new(),
+            left_sessions: Vec::new(),
+            // A session saved before this was kept is the game's own.
+            session_signed: true,
         }
     }
 }
@@ -1057,9 +1082,9 @@ pub struct Bridge {
     /// sign-in the game drew them under (none from an older addon), the command, when the
     /// frame that brought it was read, and whether that frame was signed.
     commands: VecDeque<(String, String, Option<String>, Value, i64, bool)>,
-    /// Per client key, the highest command queued to run but not yet run (not saved: a
-    /// command only counts as done once it ran).
-    queued: HashMap<String, u64>,
+    /// Per client key and UI session, the highest command queued to run but not yet run
+    /// (not saved: a command only counts as done once it ran).
+    queued: HashMap<(String, String), u64>,
     last_publish_at: i64,
     last_published_hash: Option<u64>,
     last_urgent_hash: Option<u64>,
@@ -2646,6 +2671,7 @@ impl Bridge {
                     self.link.signal = 1;
                     self.link.signal_time = self.now_seconds();
                     self.link.wow_key = Some(key);
+                    self.leave_session();
                     self.link.ui_session = None;
                     // A strip misread in the client that's gone says nothing about the next.
                     self.unreadable = None;
@@ -2728,6 +2754,21 @@ impl Bridge {
         Some((read_long_command(&body, zlib, s), long.signed))
     }
 
+    /// Remembers how far the current UI session's commands got, as the companion leaves it.
+    fn leave_session(&mut self) {
+        let (Some(u), Some(k)) = (self.link.ui_session.clone(), self.link.client_key.clone()) else { return };
+        if !self.link.session_signed {
+            return;
+        }
+        let acked = self.link.acked.get(&k).copied().unwrap_or(0);
+        let left = &mut self.link.left_sessions;
+        left.retain(|s| s.client_key != k || s.ui_session != u);
+        left.push(LeftSession { client_key: k, ui_session: u, acked });
+        if left.len() > LEFT_KEPT {
+            left.remove(0);
+        }
+    }
+
     /// A frame from the game's strip, read at `at` (epoch ms), with the raw bytes of a part
     /// of a long command if it has one, and whether it was signed with the addon's key.
     pub fn on_frame(&mut self, frame: &Value, part: Option<Vec<u8>>, signed: bool, at: i64) {
@@ -2761,6 +2802,10 @@ impl Bridge {
             // New UI session (login or /reload): every slot can load again. Signal files raised
             // earlier in this game process stay real, so the new wait starts past all of them.
             let now_s = self.now_seconds();
+            let left = self.link.left_sessions.iter().position(|s| s.client_key == k && s.ui_session == u);
+            let left = left.map(|i| self.link.left_sessions.remove(i));
+            self.leave_session();
+            self.link.session_signed = left.is_some();
             self.link.ui_session = Some(u.to_string());
             self.link.client_key = Some(k.to_string());
             self.link.slot = l.max(1);
@@ -2771,12 +2816,14 @@ impl Bridge {
             self.held.clear();
             self.link.polling = None;
             // The game's command numbers live in its saved variables, which a crash rolls
-            // back: start counting from what this session sends. A command run twice this
-            // way reaches T3 with the same clientRequestId, which T3 ignores.
-            if let Some(lowest) = frame["q"].as_array().into_iter().flatten().filter_map(|c| c["s"].as_u64()).chain(frame["pt"]["s"].as_u64()).min() {
+            // back: a new session counts from what it sends. A command run twice this way
+            // reaches T3 with the same clientRequestId, which T3 ignores. A session followed
+            // before goes on from where it got.
+            if let Some(left) = left {
+                self.link.acked.insert(k.to_string(), left.acked);
+            } else if let Some(lowest) = frame["q"].as_array().into_iter().flatten().filter_map(|c| c["s"].as_u64()).chain(frame["pt"]["s"].as_u64()).min() {
                 self.link.acked.insert(k.to_string(), lowest.saturating_sub(1));
             }
-            self.queued.remove(k);
             self.outcomes.clear();
             self.sent_messages.clear();
             // Show more lasts for the UI session it was asked in.
@@ -2818,7 +2865,9 @@ impl Bridge {
                 "The game's frames are signed with the addon's key"
             });
         }
-        let seen = self.link.acked.get(k).copied().unwrap_or(0).max(self.queued.get(k).copied().unwrap_or(0));
+        self.link.session_signed |= signed;
+        let from = (k.to_string(), u.to_string());
+        let seen = self.link.acked.get(k).copied().unwrap_or(0).max(self.queued.get(&from).copied().unwrap_or(0));
         let long = part.and_then(|part| self.take_part(k, u, &frame["pt"], part, signed, seen));
         let queued = frame["q"].as_array().into_iter().flatten().map(|command| (command, signed));
         for (command, signed) in queued.chain(long.iter().map(|(command, signed)| (command, *signed))) {
@@ -2826,7 +2875,7 @@ impl Bridge {
             if s <= seen {
                 continue;
             }
-            let entry = self.queued.entry(k.to_string()).or_insert(0);
+            let entry = self.queued.entry(from.clone()).or_insert(0);
             *entry = (*entry).max(s);
             self.commands.push_back((k.to_string(), u.to_string(), frame["lid"].as_str().map(str::to_string), command.clone(), at, signed));
         }
@@ -6128,8 +6177,8 @@ impl Bridge {
         self.last_publish_at = 0;
     }
 
-    /// Runs the game's queued commands. Each counts as done (acked) once it ran, and only
-    /// for the UI session it came from: a newer session counts afresh.
+    /// Runs the game's queued commands. Each counts as done (acked) once it ran, for the UI
+    /// session it came from: the current one, or one left since, should it come back.
     fn run_commands(&mut self) {
         while let Some((client_key, session, login, command, seen_at, signed)) = self.commands.pop_front() {
             let s = command["s"].as_u64().unwrap_or(0);
@@ -6144,8 +6193,15 @@ impl Bridge {
                     let at = self.now_ms();
                     self.outcomes.push((at, outcome));
                 }
+            } else if let Some(left) = self.link.left_sessions.iter_mut().find(|left| left.client_key == client_key && left.ui_session == session) {
+                // Its session was left meanwhile: it still ran, should that session come back.
+                left.acked = left.acked.max(s);
+                self.save_state();
             }
         }
+        // All ran, and each counts in `acked` or `left_sessions` now (but one from an unsigned
+        // session left meanwhile, which would count afresh anyway).
+        self.queued.clear();
     }
 
     /// A poll is under way: the caller should tick again soon.
