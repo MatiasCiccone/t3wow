@@ -1238,9 +1238,40 @@ struct ScanCache {
     work: Vec<FoundWork>,
     /// What T3 told the thread (its notices), by position.
     notices: Vec<FoundNotice>,
-    /// The run each item read belongs to and when it was last touched, by position: what
-    /// a finished turn folds, and for how long a steered part of it went on.
-    runs: BTreeMap<u64, (String, i64)>,
+    runs: RunActivity,
+}
+
+#[derive(Clone, Default)]
+struct RunActivity {
+    /// Each item's run and update time, including tools grouped into a single row.
+    items: BTreeMap<u64, (String, i64)>,
+    stops: HashMap<String, TurnStop>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct TurnStop {
+    explicit: bool,
+    at: i64,
+}
+
+impl RunActivity {
+    fn record(&mut self, position: u64, item: &Value, is_work: bool) {
+        let Some(run) = item["runId"].as_str() else { return };
+        let at = iso_seconds(str_of(&item["updatedAt"]));
+        self.items.insert(position, (run.to_string(), at));
+        // A request identifies a Stop, but only the result or work cut short by
+        // Stop or a restart tells us when it ended. A background tool can finish later.
+        let kind = str_of(&item["type"]);
+        let explicit = matches!(kind, "run_interrupt_request" | "run_interrupt_result");
+        let cancelled = is_work && matches!(str_of(&item["status"]), "interrupted" | "cancelled");
+        if explicit || cancelled {
+            let stop = self.stops.entry(run.to_string()).or_default();
+            stop.explicit |= explicit;
+            if kind == "run_interrupt_result" || cancelled {
+                stop.at = stop.at.max(at);
+            }
+        }
+    }
 }
 
 /// A notice T3 put in the thread (a `system_notice`: a server that needs a sign-in, a usage
@@ -1487,12 +1518,13 @@ fn format_duration(seconds: i64) -> String {
 
 /// Folds each finished turn under a "Worked for" row, by T3's rules: all it did goes
 /// inside but its last message, its questions, whatever isn't a message, row or card (a
-/// picture, a compaction's line) and a task still running. Nothing ending badly folds. A
-/// folded item says `f`, the name of its row (whose `w.l` is the same). The turn still
+/// picture, a compaction's line) and a task still running. An explicit Stop keeps the
+/// turn open until a newer run starts. Failed turns stay open. A folded item says
+/// `f`, the name of its row (whose `w.l` is the same). The turn still
 /// going is headed by a row saying since when (`w.live`); the game keeps its clock. A
 /// message of yours sent into a turn under way (a steer) splits it: what came after folds
 /// under its own "Continued for" row, below that message.
-fn fold_turns(all: &mut Vec<(u64, Value)>, positions: &[u64], run_at: &BTreeMap<u64, (String, i64)>, recent: &Value) {
+fn fold_turns(all: &mut Vec<(u64, Value)>, positions: &[u64], activity: &RunActivity, recent: &Value) {
     struct Turn<'a> {
         run: &'a str,
         members: Vec<usize>,
@@ -1501,7 +1533,7 @@ fn fold_turns(all: &mut Vec<(u64, Value)>, positions: &[u64], run_at: &BTreeMap<
     }
     let mut turns: Vec<Turn> = Vec::new();
     for (i, (order, item)) in all.iter().enumerate() {
-        let Some((run, at)) = run_at.get(&(order / 2)) else { continue };
+        let Some((run, at)) = activity.items.get(&(order / 2)) else { continue };
         let known = turns.iter_mut().find(|t| t.run == run.as_str());
         if item["r"] == "u" {
             // T3's read doesn't say it's a steer, but the message that starts a run comes
@@ -1520,16 +1552,23 @@ fn fold_turns(all: &mut Vec<(u64, Value)>, positions: &[u64], run_at: &BTreeMap<
         }
     }
     let mut folds: Vec<(usize, Value, Vec<usize>)> = Vec::new();
-    let latest = recent.as_array().and_then(|runs| runs.first()).filter(|r| working(str_of(&r["status"])));
-    if let Some(latest) = latest {
-        let started = iso_seconds(str_of(if latest["startedAt"].is_string() { &latest["startedAt"] } else { &latest["requestedAt"] }));
+    let Some(runs) = recent.as_array() else { return };
+    let start_time = |r: &Value| iso_seconds(str_of(if r["startedAt"].is_string() { &r["startedAt"] } else { &r["requestedAt"] }));
+    if let Some(latest) = runs.first().filter(|r| working(str_of(&r["status"]))) {
+        let started = start_time(latest);
         if started > 0 {
             let at = turns.iter().find(|t| latest["runId"] == t.run).map_or(all.len(), |t| t.members[0]);
             folds.push((at, json!({ "r": "a", "x": "Working…", "w": { "l": "live", "live": started, "still": 1 } }), Vec::new()));
         }
     }
     for Turn { run, members, steers } in turns {
-        let Some(info) = recent.as_array().and_then(|runs| runs.iter().find(|r| r["runId"] == run && r["status"] == "completed")) else { continue };
+        let Some((index, info)) = runs.iter().enumerate().find(|(_, r)| r["runId"] == run) else { continue };
+        let stop = activity.stops.get(run).copied().unwrap_or_default();
+        let status = str_of(&info["status"]);
+        if !matches!(status, "completed" | "interrupted" | "cancelled") || (index == 0 && (stop.explicit || info["completedAt"].is_null())) {
+            continue;
+        }
+        let stopped = stop.explicit || (index == 0 && status == "interrupted");
         let is_message = |i: usize| all[i].0.is_multiple_of(2) && positions.contains(&(all[i].0 / 2));
         let last_message = members.iter().rposition(|i| is_message(*i));
         let hidden: Vec<usize> = members
@@ -1546,7 +1585,17 @@ fn fold_turns(all: &mut Vec<(u64, Value)>, positions: &[u64], run_at: &BTreeMap<
         if hidden.is_empty() {
             continue;
         }
-        let seconds = iso_seconds(str_of(&info["completedAt"])) - iso_seconds(str_of(&info["startedAt"]));
+        // T3 uses the latest run's own clock. For an older stopped turn, count
+        // through its stop or final reply, whichever came last.
+        let stopped_at = if stop.at > 0 && (stop.explicit || status != "completed") {
+            let reply = last_message.and_then(|last| activity.items.get(&(all[members[last]].0 / 2)));
+            stop.at.max(reply.map_or(0, |(_, at)| *at))
+        } else {
+            0
+        };
+        let started = start_time(info);
+        let ended = if index > 0 && stopped_at > 0 { stopped_at } else { iso_seconds(str_of(&info["completedAt"])) };
+        let seconds = if started > 0 { ended - started } else { 0 };
         let starts: Vec<usize> = std::iter::once(0).chain(steers.iter().map(|(start, _)| *start)).collect();
         for (n, start) in starts.iter().enumerate() {
             let part = &members[*start..starts.get(n + 1).copied().unwrap_or(members.len())];
@@ -1555,12 +1604,18 @@ fn fold_turns(all: &mut Vec<(u64, Value)>, positions: &[u64], run_at: &BTreeMap<
                 continue;
             }
             // The first row keeps the whole turn's time, as T3's does.
-            let label = if n == 0 {
+            let label = if n == 0 && stopped {
+                if seconds > 0 { format!("You stopped after {}", format_duration(seconds)) } else { "You stopped this response".to_string() }
+            } else if n == 0 {
                 if seconds > 0 { format!("Worked for {}", format_duration(seconds)) } else { "Worked".to_string() }
             } else {
                 // A row stands for every tool it folds, up to its last position.
                 let spans = part.iter().map(|i| (all[*i].0 / 2, all[*i].1["w"]["l"].as_u64().unwrap_or(all[*i].0 / 2)));
-                let ended = spans.flat_map(|(from, to)| run_at.range(from..=to)).map(|(_, (_, at))| *at).max().unwrap_or(0);
+                let ended = if stopped_at > 0 && n == steers.len() {
+                    stopped_at
+                } else {
+                    spans.flat_map(|(from, to)| activity.items.range(from..=to)).map(|(_, (_, at))| *at).max().unwrap_or(0)
+                };
                 let since = ended - steers[n - 1].1;
                 if since > 0 { format!("Continued for {}", format_duration(since)) } else { "Continued".to_string() }
             };
@@ -5166,7 +5221,7 @@ impl Bridge {
         let View { env, id, .. } = read.view.clone();
         let mut cache = match self.scan.take().filter(|c| c.env == env && c.id == id && c.from <= first) {
             Some(cache) => cache,
-            None => ScanCache { env: env.clone(), id: id.clone(), from: first, upto: None, pages: Vec::new(), cards: Vec::new(), compactions: Vec::new(), changes: Vec::new(), work: Vec::new(), notices: Vec::new(), runs: BTreeMap::new() },
+            None => ScanCache { env: env.clone(), id: id.clone(), from: first, upto: None, pages: Vec::new(), cards: Vec::new(), compactions: Vec::new(), changes: Vec::new(), work: Vec::new(), notices: Vec::new(), runs: RunActivity::default() },
         };
         // Back to what was still under way, whose title and text may have come since.
         let unfinished = cache.work.iter().filter(|w| !w.ended).map(|w| w.position).min().and_then(|p| p.checked_sub(1));
@@ -5183,10 +5238,9 @@ impl Bridge {
         let mut waiting = false;
         for item in result["items"].as_array().into_iter().flatten() {
             let Some(position) = item["position"].as_u64() else { continue };
-            if let Some(run) = item["runId"].as_str() {
-                cache.runs.insert(position, (run.to_string(), iso_seconds(str_of(&item["updatedAt"]))));
-            }
-            if let Some(mut work) = FoundWork::from_item(item, position, now) {
+            let work = FoundWork::from_item(item, position, now);
+            cache.runs.record(position, item, work.is_some());
+            if let Some(mut work) = work {
                 match cache.work.iter_mut().find(|w| w.position == position) {
                     Some(known) => {
                         work.answer = known.answer.take();

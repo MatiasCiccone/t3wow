@@ -6023,6 +6023,28 @@ fn run_of(id: &str, status: &str) -> Value {
     json!({ "runId": id, "status": status, "startedAt": "2026-11-06T10:00:00Z", "completedAt": "2026-11-06T10:02:47Z" })
 }
 
+/// T3 0.1.16 returns Stop as separate activity items. A restart can cancel work
+/// without either one. Only runs have completedAt, items have updatedAt.
+fn stopped_turn(work_status: &str, with_stop: bool) -> Vec<Value> {
+    let mut activity = vec![
+        at(said(0, "user_message", "go"), "2026-11-06T10:00:00Z"),
+        in_run(at(said(1, "reasoning", "thinking"), "2026-11-06T10:00:01Z"), "r1"),
+        in_run(at(said(2, "user_message", "check too"), "2026-11-06T10:00:02Z"), "r1"),
+        json!({
+            "position": 3, "runId": "r1", "type": "command_execution", "status": work_status,
+            "updatedAt": if work_status == "completed" { "2026-11-06T10:00:09Z" } else { "2026-11-06T10:00:07Z" }
+        }),
+    ];
+    if with_stop {
+        activity.push(in_run(at(said(4, "run_interrupt_request", "Stop"), "2026-11-06T10:00:04Z"), "r1"));
+        activity.push(json!({
+            "position": 5, "runId": "r1", "type": "run_interrupt_result", "status": "interrupted",
+            "title": "Interrupted", "text": "Stopped", "updatedAt": "2026-11-06T10:00:05Z"
+        }));
+    }
+    activity
+}
+
 #[test]
 fn a_finished_turn_folds_under_worked_for_with_its_last_message_outside() {
     let rig = fold_rig(60_000_000, "completed", a_turn(), json!([run_of("r1", "completed")]));
@@ -6230,8 +6252,37 @@ fn a_file_list_too_long_to_read_whole_says_there_are_more_and_gives_no_totals() 
 }
 
 #[test]
-fn a_turn_that_is_running_or_ended_badly_stays_open() {
-    for status in ["running", "interrupted", "failed"] {
+fn a_stopped_turn_folds_only_after_the_next_run_and_times_through_the_stop() {
+    for (status, work, label, continued) in [
+        ("interrupted", "completed", "You stopped after 5s", "Continued for 3s"),
+        ("interrupted", "interrupted", "You stopped after 7s", "Continued for 5s"),
+        ("cancelled", "cancelled", "Worked for 7s", "Continued for 5s"),
+    ] {
+        let mut activity = stopped_turn(work, status == "interrupted");
+        let mut run = run_of("r1", status);
+        run["completedAt"] = json!("2026-11-06T10:00:08Z");
+        let latest = fold_rig(61_100_000, status, activity.clone(), json!([run]));
+        if status == "interrupted" {
+            assert_eq!(texts(&latest), ["go", "thinking", "check too", "Ran 1 command"]);
+        } else {
+            // Without a Stop event T3 can fold the latest run using its own clock.
+            assert_eq!(texts(&latest), ["go", "Worked for 8s", "thinking", "check too", continued, "Ran 1 command"]);
+        }
+
+        activity.push(at(said(6, "user_message", "again"), "2026-11-06T10:00:10Z"));
+        let mut next = run_of("r2", "completed");
+        next["startedAt"] = json!("2026-11-06T10:00:10Z");
+        let rig = fold_rig(61_200_000, "completed", activity, json!([next, run]));
+        assert_eq!(texts(&rig), ["go", label, "thinking", "check too", continued, "Ran 1 command", "again"]);
+        let items = view_items(&rig);
+        assert_eq!(items[2]["f"], items[1]["w"]["l"]);
+        assert_eq!(items[5]["f"], items[4]["w"]["l"]);
+    }
+}
+
+#[test]
+fn a_turn_that_is_running_or_failed_stays_open() {
+    for status in ["running", "failed"] {
         let rig = fold_rig(61_000_000, "completed", a_turn(), json!([run_of("r1", status)]));
         assert!(view_items(&rig).iter().all(|i| i["f"].is_null() && i["w"]["fold"].is_null()), "{status}");
     }
