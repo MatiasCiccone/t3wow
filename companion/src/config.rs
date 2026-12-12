@@ -184,7 +184,7 @@ pub enum Trust {
 
 /// What the game may still do under Read-only: look, bring T3 to the front, play a thread's
 /// video or audio on this PC, and copy one of its messages to the clipboard.
-const READ_ONLY_KINDS: [&str; 13] = ["hello", "ui", "open", "more", "detail", "list", "refresh", "probe", "t3", "pr", "unpaste", "play", "copy"];
+const READ_ONLY_KINDS: [&str; 14] = ["hello", "ui", "open", "more", "detail", "agents", "list", "refresh", "probe", "t3", "pr", "unpaste", "play", "copy"];
 
 impl Trust {
     pub const ALL: [Trust; 3] = [Trust::Full, Trust::NoNewThreads, Trust::ReadOnly];

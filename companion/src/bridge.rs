@@ -294,7 +294,7 @@ fn read_as_working_if_waiting(thread: &mut Value) {
 
 /// T3's sidebar files subagent threads, and threads an agent launched, under the thread
 /// they came from. Linked machines don't always apply includeSubagents, so check here too.
-/// Subagents never show; threads an agent launched show under the thread that launched
+/// Subagents show only in Agents; threads an agent launched show under the thread that launched
 /// them, as in T3's sidebar, and don't count in their group.
 fn is_subagent(thread: &Value) -> bool {
     thread["parentThreadId"].is_string()
@@ -2223,6 +2223,8 @@ enum Step {
     Track,
     Unlisted(String, String),
     Keep,
+    /// One page of the open thread's project, only when the game opens Agents.
+    Agents { session: String, env: String, id: String, cursor: u64, result: Value },
     /// The open thread: its head, its messages a page at a time, its question.
     View,
     ViewConfig,
@@ -2996,6 +2998,26 @@ impl Bridge {
             return Some(json!({ "s": command["s"], "ok": false, "x": reason }));
         }
         let env_arg = self.env_arg(&env);
+        let shown = self.view_data.as_ref().filter(|v| v["id"] == id.as_str() && v["e"] == env.as_str());
+        if kind == "agents" {
+            if !shown.is_some_and(|v| v["pid"].is_string()) || !self.view.as_ref().is_some_and(|v| v.env == env && v.id == id) {
+                return Some(json!({ "s": command["s"], "ok": false, "x": "Open the thread again to see its subagents." }));
+            }
+            if self.poll_run.is_none() {
+                self.start_poll();
+            }
+            self.push_steps(vec![Step::Agents {
+                session: self.command_session.clone(),
+                env,
+                id,
+                cursor: 0,
+                result: json!({ "s": command["s"], "ok": true, "children": [] }),
+            }]);
+            return None;
+        }
+        if shown.is_some_and(|v| v["ro"] == true) && matches!(kind.as_str(), "send" | "script" | "model" | "answer") {
+            return Some(json!({ "s": command["s"], "ok": false, "x": "This subagent is read-only. Message its parent thread." }));
+        }
         // The images pasted for this message, if it is one.
         let draft = if kind == "new" { "new".to_string() } else { format!("{}:{id}", str_of(&command["e"])) };
         let with_images = matches!(kind.as_str(), "send" | "new") && self.drafts.get(&draft).is_some_and(|d| !d.is_empty());
@@ -3726,6 +3748,10 @@ impl Bridge {
                 Ok(())
             }
             Step::View => self.refresh_view(),
+            Step::Agents { session, env, id, cursor, result } => {
+                self.read_agents(session, env, id, cursor, result);
+                Ok(())
+            }
             Step::ViewConfig => self.read_view_config(),
             Step::ViewPage => self.read_view_page(),
             Step::ViewQuoteText(item_id, last) => self.read_quote_text(item_id, last),
@@ -4609,6 +4635,44 @@ impl Bridge {
         }
     }
 
+    /// Activity cards carry a subagent id, not a thread id. Use T3's lineage instead:
+    /// it also finds children outside the messages on screen, including settled ones.
+    fn read_agents(&mut self, session: String, env: String, id: String, cursor: u64, mut result: Value) {
+        if self.link.ui_session.as_ref() != Some(&session) || !self.view.as_ref().is_some_and(|v| v.env == env && v.id == id) {
+            return;
+        }
+        let Some(view) = self.view_data.as_ref().filter(|v| v["id"] == id && v["e"] == env) else { return };
+        let args = json!({ "projectId": view["pid"], "includeSubagents": true, "limit": LIST_PAGE, "cursor": cursor });
+        match self.client.call("t3_thread_list", with_args(args, &self.env_arg(&env))) {
+            Ok(page) => {
+                for thread in page["threads"].as_array().into_iter().flatten() {
+                    let Some(target) = thread["threadId"].as_str() else { continue };
+                    let parent = view["parent"] == target;
+                    let child = thread["relationshipToParent"] == "subagent" && thread["parentThreadId"] == id;
+                    if !parent && !child {
+                        continue;
+                    }
+                    let status = if thread["waitingForInput"] == true { "waiting" } else { str_of(&thread["status"]) };
+                    let mut row = json!({ "id": target, "t": plain(str_of(&thread["title"]), 80), "s": status });
+                    if thread["readOnly"] == true {
+                        row["ro"] = json!(true);
+                    }
+                    if parent {
+                        result["parent"] = row;
+                    } else {
+                        result["children"].as_array_mut().unwrap().push(row);
+                    }
+                }
+                if let Some(next) = page["nextCursor"].as_u64().filter(|next| *next > cursor) {
+                    self.push_steps(vec![Step::Agents { session, env, id, cursor: next, result }]);
+                    return;
+                }
+            }
+            Err(error) => result = json!({ "s": result["s"], "ok": false, "x": plain(&error.to_string(), 160) }),
+        }
+        self.outcomes.push((self.now_ms(), result));
+    }
+
     /// A command changed what the open thread shows: read it again, and drop a read of it
     /// under way (it would bring back what the command just changed).
     fn view_changed(&mut self) {
@@ -5048,6 +5112,13 @@ impl Bridge {
         // Its project, for that project's saved scripts (`snapshot` swaps it for them).
         if let Some(project) = thread["projectId"].as_str() {
             built["pid"] = json!(project);
+            built["agents"] = json!(true);
+        }
+        if thread["relationshipToParent"] == "subagent" {
+            built["parent"] = thread["parentThreadId"].clone();
+        }
+        if thread["readOnly"] == true {
+            built["ro"] = json!(true);
         }
         // What it runs on and with what permissions, for the selectors over the box.
         if let Some(cfg) = thread_settings(thread, read.config.as_ref()) {

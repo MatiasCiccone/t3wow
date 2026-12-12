@@ -1653,6 +1653,42 @@ return "ok"
 `);
 });
 
+test("Agents opens a read-only child, shows its conversation and goes back to its parent on the same machine", () => {
+  run(SHOWN + `
+local parent = { e = 2, id = "t1", t = "Thread", s = "completed", agents = true }
+inboxWith(ENVS, { view = parent })
+UI.Select(parent)
+local name = "T3WoWAgentsMenu"
+assert(T3WoWAgentsMenu.shown and menuTexts(name):find("Loading"), "no Agents lookup")
+local request = sent()
+assert(request.t == "agents" and request.e == "mac" and request.id == "t1")
+inboxWith(ENVS, { view = parent, out = { { s = request.s, ok = true, children = {
+  { id = "kid", t = "Review", s = "completed", ro = true },
+} } } })
+local row = T3WoWDropdownList.rows[2]
+assert(row.enabled and row.text:find("Review") and row.text:find("Finished") and row.text:find("Read%-only"))
+row.scripts.OnClick(row)
+assert(sent().t == "open" and sent().id == "kid" and sent().e == "mac")
+assert(not find("Button", "Send").enabled, "can send before its read arrives")
+local child = { e = 2, id = "kid", t = "Review", s = "completed", agents = true, parent = "t1", ro = true,
+  items = { { r = "a", x = "Looks good" } } }
+inboxWith(ENVS, { view = child })
+assert(shownString("Looks good") and showing("Read%-only"), "no child conversation or read-only notice")
+typeText("change it")
+composer().scripts.OnEnterPressed(composer())
+assert(#queue() == 0 and typed() == "change it", "sent to a provider-run child")
+menuEntries(name)
+inboxWith(ENVS, { view = child, out = { { s = sent().s, ok = true, parent = parent, children = {} } } })
+row = T3WoWDropdownList.rows[1]
+assert(row.enabled and row.text:find("Parent") and row.text:find("Thread"))
+row.scripts.OnClick(row)
+assert(sent().t == "open" and sent().id == "t1" and sent().e == "mac")
+inboxWith(ENVS, { view = parent })
+assert(find("Button", "Send").enabled, "the parent stayed read-only")
+return "ok"
+`);
+});
+
 test("a delegated task draws as a card among the messages: title, status and the start of its result", () => {
   run(SHOWN + `
 local thread = { e = 1, id = "t1", t = "Thread", s = "completed", set = false, at = time(), p = "" }
