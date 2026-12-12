@@ -71,6 +71,13 @@ fn is_scan(args: &Value) -> bool {
 /// A thread as T3 0.1.10 lists or reads it: only its open pull requests, with how many are
 /// linked and how many open beside them. `list_thread_pull_requests` still gives them all.
 fn as_t3_lists(mut thread: Value) -> Value {
+    // T3 0.1.16 sends a group's id and name together, and omits an absent group.
+    if thread["group"].is_null() {
+        thread.as_object_mut().unwrap().remove("group");
+    }
+    if thread.as_object_mut().unwrap().remove("pinnedAt").is_some_and(|at| at.is_string()) {
+        thread["pinned"] = json!(true);
+    }
     if let Some(prs) = thread["pullRequests"].as_array().cloned() {
         let open: Vec<Value> = prs.iter().filter(|pr| pull_request_open(pr)).cloned().collect();
         thread["pullRequestCount"] = json!(prs.len());
@@ -355,6 +362,8 @@ impl T3 for FakeT3 {
                 }
                 // Like T3, the list has no pending-question count or branch: only a thread read does.
                 for t in &mut threads {
+                    // A list includes false, a read only reports a pin when set.
+                    t["pinned"] = json!(t["pinnedAt"].is_string());
                     t["waitingForInput"] = json!(t["pendingRequestCount"].as_u64().unwrap_or(0) > 0);
                     t.as_object_mut().unwrap().remove("pendingRequestCount");
                     t.as_object_mut().unwrap().remove("branch");
@@ -854,6 +863,36 @@ fn merged_and_closed_pull_requests_show_though_t3_lists_only_open_ones() {
     rig.advance(5000);
     rig.bridge.tick();
     assert_eq!(rig.bridge.snapshot()["view"]["prs"][2], json!({ "n": "#43", "s": "merged", "u": "https://github.com/o/r/pull/43" }));
+}
+
+#[test]
+fn the_list_keeps_group_identity_and_pins_across_machines() {
+    let mut rig = Rig::new(3_000_000);
+    {
+        let mut threads = rig.t3.threads.lock().unwrap();
+        threads[0]["group"] = json!({ "id": "release_1", "name": "Ship | test" });
+        threads[0]["pinnedAt"] = json!("2026-11-06T10:00:00Z");
+    }
+    rig.bridge.tick();
+    let snapshot = rig.bridge.snapshot();
+    let rows = snapshot["threads"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["g"], "release_1");
+        assert_eq!(row["gn"], "Ship || test");
+        assert_eq!(row["pin"], true);
+    }
+
+    {
+        let mut threads = rig.t3.threads.lock().unwrap();
+        threads[0]["group"] = Value::Null;
+        threads[0]["pinnedAt"] = Value::Null;
+    }
+    rig.advance(15_000);
+    rig.bridge.tick();
+    for row in rig.bridge.snapshot()["threads"].as_array().unwrap() {
+        assert!(row.get("g").is_none() && row.get("gn").is_none() && row.get("pin").is_none());
+    }
 }
 
 #[test]

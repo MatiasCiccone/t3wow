@@ -809,6 +809,42 @@ return "ok"
 `, { before: SCROLL_TEMPLATE });
 });
 
+test("named groups follow a pin across machines, keeping snooze and settle per thread", () => {
+  run(`
+local function header(label)
+  for _, f in ipairs(frames) do
+    if f.shown and type(f.text) == "table" and f.text.text == label then return f end
+  end
+end
+local threads = {
+  { e = 1, id = "a", t = "Build", p = "app", s = "running", at = time(), g = "one", gn = "Release", ag = true, par = "b" },
+  { e = 1, id = "b", t = "Other", p = "app", s = "completed", at = time(), g = "two", gn = "Release" },
+  { e = 2, id = "c", t = "Publish", p = "docs", s = "completed", at = time(), g = "one", gn = "Release", pin = true },
+  { e = 2, id = "d", t = "Later", p = "docs", s = "completed", at = time(), g = "one", gn = "Release", sn = true },
+  { e = 2, id = "e", t = "Done", p = "docs", s = "completed", at = time(), g = "one", gn = "Release", set = true },
+}
+inboxWith(ENVS, { threads = threads })
+local pinned, open = header("Pinned"), header("Open")
+assert(pinned and pinned.parent == open.parent and tonumber(pinned.count.text) == 2, "missing cross-machine pin")
+assert(tonumber(open.count.text) == 1 and tonumber(header("Working").count.text) == 0)
+local group = header("Release")
+assert(tonumber(group.count.text) == 2 and hoverRow("c").point[3] > open.point[3])
+group.scripts.OnClick(group)
+assert(not hoverRow("a") and not hoverRow("c") and hoverRow("b"), "folding joined unrelated names")
+local snoozed = header("Snoozed")
+snoozed.scripts.OnClick(snoozed)
+assert(hoverRow("d") and not hoverRow("e"), "the pin or fold moved into the dock")
+T3WoWSearch.text = "release build"
+T3WoWSearch.scripts.OnTextChanged(T3WoWSearch, true)
+assert(header("Pinned") and hoverRow("a") and not hoverRow("c"), "a filtered pin lost its group")
+assert(header("Pinned").parent.height > 56, "a Pinned-only search lost its scroll height")
+threads[3].pin = nil
+inboxWith(ENVS, { threads = threads })
+assert(not header("Pinned") and header("Open") and hoverRow("a"), "a running group left Open")
+return "ok"
+`);
+});
+
 test("An agent-launched thread with no known launcher keeps out of Open, as in T3's sidebar", () => {
   run(`
 local function count(label)

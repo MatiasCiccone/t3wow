@@ -5827,6 +5827,13 @@ impl Bridge {
                 if t["snoozed"] == true {
                     entry["sn"] = json!(true);
                 }
+                if t["pinned"] == true {
+                    entry["pin"] = json!(true);
+                }
+                if let (Some(id), Some(name)) = (t["group"]["id"].as_str(), t["group"]["name"].as_str()) {
+                    entry["g"] = json!(id);
+                    entry["gn"] = json!(plain(name, 160));
+                }
                 // An agent made it: taken for a task delegated from another machine (or not
                 // read yet), the game keeps it out of Open while it's idle, as T3's sidebar
                 // does. One T3 lists has a row of its own (`find_launcher`), and one started
