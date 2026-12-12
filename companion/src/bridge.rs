@@ -1315,15 +1315,26 @@ impl FoundWork {
     }
 }
 
+/// A string's start in activity JSON, compact since T3 0.1.16 and often cut short by the scan.
+fn activity_string_start<'a>(text: &'a str, field: &str) -> Option<&'a str> {
+    text.split_once(field)?.1.trim_start().strip_prefix('"')
+}
+
 /// The tool a dynamic_tool item ran, from its text (cut short, so not always valid JSON).
 fn tool_name(text: &str) -> &str {
-    text.split_once("\"toolName\": \"").and_then(|(_, rest)| rest.split_once('"')).map_or("", |(name, _)| name)
+    activity_string_start(text, "\"toolName\":").and_then(|rest| rest.split_once('"')).map_or("", |(name, _)| name)
 }
 
 /// The start of a question from a user_input_request's text (JSON, cut short). A question
 /// with no words to show (an id that is a slug) is just said to have been asked.
 fn question_start(text: &str) -> String {
-    let start = text.split_once("\"question\": \"").or_else(|| text.split_once("\"id\": \"")).map_or("", |(_, rest)| rest);
+    // An answer keyed by the id "question" can come before the questions themselves.
+    let questions = if text.trim_start().starts_with('{') {
+        text.split_once("\"questions\":").map_or("", |(_, rest)| rest)
+    } else {
+        text
+    };
+    let start = activity_string_start(questions, "\"question\":").or_else(|| activity_string_start(questions, "\"id\":")).unwrap_or_default();
     let mut out = String::new();
     let mut chars = start.chars();
     while let Some(c) = chars.next() {
@@ -5250,8 +5261,7 @@ impl Bridge {
             Some(answers) => answers.values().filter_map(Value::as_str).map(|a| plain(a, 200)).collect::<Vec<_>>().join(" · "),
             None => questions.iter().filter_map(|question| answer_to(question, &answers)).map(|a| plain(a, 200)).collect::<Vec<_>>().join(" · "),
         };
-        // Its words from the parsed question, not question_start's search of the raw text,
-        // where an id that is "question" comes first, among the answers.
+        // The scan may have cut the question short or stopped before it.
         let words = questions.first().and_then(|question| question["question"].as_str().or(question["id"].as_str().filter(|id| id.contains(' '))));
         if let Some(found) = self.scan.as_mut().and_then(|scan| scan.work.iter_mut().find(|w| w.position == position)) {
             if let Some(words) = words {

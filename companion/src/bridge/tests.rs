@@ -5617,7 +5617,7 @@ fn tool_item(position: u64, name: &str, title: Option<&str>) -> Value {
     let text = json!({ "toolName": name, "input": { "file_path": "a.lua" }, "output": { "file": { "content": format!("body of {name}") } } });
     json!({
         "position": position, "itemId": format!("i{position}"), "type": "dynamic_tool", "status": "completed", "title": title,
-        "text": serde_json::to_string_pretty(&text).unwrap(), "updatedAt": "2026-11-06T10:00:30Z",
+        "text": text.to_string(), "updatedAt": "2026-11-06T10:00:30Z",
     })
 }
 
@@ -5625,14 +5625,14 @@ fn said(position: u64, kind: &str, text: &str) -> Value {
     json!({ "position": position, "itemId": format!("i{position}"), "type": kind, "status": "completed", "text": text, "updatedAt": "2026-11-06T10:00:30Z" })
 }
 
-/// A question's item as T3 0.1.14 reads it (`turnItemText`): while it waits, its questions as
+/// A question's item as T3 0.1.16 reads it (`turnItemText`): while it waits, its questions as
 /// a JSON array; once answered, an object with the answers by question id first.
 fn question_item(position: u64, questions: &Value, answers: Option<Value>) -> Value {
     let (status, text) = match answers {
         None => ("running", questions.clone()),
         Some(answers) => ("completed", json!({ "answers": answers, "questions": questions })),
     };
-    let mut item = said(position, "user_input_request", &serde_json::to_string_pretty(&text).unwrap());
+    let mut item = said(position, "user_input_request", &text.to_string());
     item["status"] = json!(status);
     item
 }
@@ -5662,6 +5662,25 @@ fn work_rig(start_ms: i64, status: &str) -> Rig {
 
 fn texts(rig: &Rig) -> Vec<String> {
     view_items(rig).iter().map(|i| str_of(&i["x"]).to_string()).collect()
+}
+
+#[test]
+fn a_tool_search_keeps_its_summary_and_icon_when_the_scan_cuts_its_input() {
+    let mut item = tool_item(1, "ToolSearch", None);
+    cut_text(&mut item, 40, 0);
+    let search = FoundWork::from_item(&item, 1, 0).unwrap();
+    let row = &work_rows(&[search], 0, None, &[])[0].1;
+    assert_eq!(row["x"], "Ran 1 search");
+    assert_eq!(row["w"]["k"], "s");
+}
+
+#[test]
+fn a_question_shows_its_words_before_the_answer_read() {
+    let questions = json!([{ "id": "question", "question": "Use \"main\" or a branch?", "options": [{ "label": "A branch" }] }]);
+    let mut item = question_item(4, &questions, Some(json!({ "question": "A branch" })));
+    cut_text(&mut item, 115, 0);
+    assert_eq!(FoundWork::from_item(&item, 4, 0).unwrap().label, "Use \"main\" or a branch?");
+    assert_eq!(question_start(r#"[{"id":"Which fruit should"#), "Which fruit should");
 }
 
 #[test]
@@ -5765,7 +5784,7 @@ fn a_question_row_shows_what_was_asked_and_what_you_answered() {
     let questions = json!([{ "question": "Merge it now?", "options": [{ "label": "Yes" }, { "label": "No" }] }]);
     let call = json!({ "toolName": "AskUserQuestion", "input": {}, "output": { "questions": questions, "answers": { "Merge it now?": "not yet" } } });
     let items = vec![
-        json!({ "type": "dynamic_tool", "text": serde_json::to_string_pretty(&call).unwrap() }),
+        json!({ "type": "dynamic_tool", "text": call.to_string() }),
         question_item(4, &questions, Some(json!({ "Merge it now?": "not yet" }))),
     ];
     assert_eq!(detail_segments(&items), vec![json!("Merge it now?\n• Yes\n• No\n\nYou answered: not yet")]);
@@ -6036,7 +6055,7 @@ fn a_question_stays_out_of_the_fold_with_what_you_answered_and_when() {
     let questions = json!([{ "question": "Merge it now?", "options": [{ "label": "Yes" }] }]);
     let call = json!({ "toolName": "AskUserQuestion", "input": {}, "output": { "questions": questions, "answers": { "Merge it now?": "not yet" } } });
     let mut asked = tool_item(3, "AskUserQuestion", None);
-    asked["text"] = json!(serde_json::to_string_pretty(&call).unwrap());
+    asked["text"] = json!(call.to_string());
     let request = in_run(question_item(4, &questions, Some(json!({ "Merge it now?": "not yet" }))), "r1");
     let mut activity = a_turn();
     activity.pop();
