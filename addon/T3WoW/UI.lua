@@ -570,7 +570,7 @@ do
     listLine:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", LIST_WIDTH, SIZE.footer)
 end
 
--- Open runs down from under the search box. Working, Snoozed and Settled are docked at the
+-- Pinned and Open run down from under the search box. Working, Snoozed and Settled are docked at the
 -- bottom, as in T3's sidebar: opening one pushes the dock up into the list. Each scrolls on
 -- its own, so the dock stays in reach however long Open is.
 local listScroll, listChild = makeScroll(frame, SIZE.row)
@@ -627,6 +627,9 @@ local function header(index, parent)
         h.count = h:CreateFontString(nil, "OVERLAY")
         h.count:SetFontObject(Skin.fonts.label)
         h.count:SetPoint("RIGHT", -8, 0)
+        h.text:SetPoint("RIGHT", h.count, "LEFT", -6, 0)
+        h.text:SetJustifyH("LEFT")
+        h.text:SetWordWrap(false)
         List.headers[index] = h
     end
     return h
@@ -1165,76 +1168,74 @@ local function renderList()
     for _, r in ipairs(rows) do r:Hide() end
     for _, h in ipairs(List.headers) do h:Hide() end
     for _, b in pairs(moreButtons) do b:Hide() end
-    local groups = { working = {}, open = {}, snoozed = {}, settled = {} }
-    -- Threads an agent launched sit under the thread that launched them when both are in
-    -- the same group, as in T3's sidebar, and don't count in it. In another group than
-    -- their launcher (settled while it's open, say) they stand on their own in theirs.
-    -- With their launcher not listed at all, settled ones still show under Settled, and
-    -- others only while they're working or need you; T3's sidebar has no row for them.
-    -- The same goes for a thread the companion marks "ag": an agent made it, and the
-    -- companion takes it for a task delegated from another machine, which T3's sidebar
-    -- leaves out too. Other agent-made threads are listed like any.
-    local function groupOf(t) return (t.set and "settled") or (t.sn and "snoozed") or (inWorking(t.s) and "working") or "open" end
-    -- A search keeps the threads whose title, project or machine has every word typed,
-    -- case aside. A launched thread whose launcher doesn't match, or isn't listed, stands on its own.
+    local groups = { pinned = {}, working = {}, open = {}, snoozed = {}, settled = {} }
+    local threads = inbox and inbox.threads or {}
+    -- A pin brings the whole active group with it, even when search hides the pinned row.
+    -- T3 joins by group id across machines. Launcher ids belong to just one machine.
+    local pinned, byId, launched = {}, {}, {}
+    for _, t in ipairs(threads) do
+        byId[t.e .. ":" .. t.id] = t
+        if t.g and t.pin and not t.set and not t.sn then pinned[t.g] = true end
+    end
+    local function groupOf(t)
+        if t.sn then return "snoozed" end
+        if t.set then return "settled" end
+        if t.pin or pinned[t.g] then return "pinned" end
+        if not t.g and inWorking(t.s) then return "working" end
+        return "open"
+    end
     local words = {}
     for word in (search and search:GetText() or ""):lower():gmatch("%S+") do words[#words + 1] = word end
     local searching = #words > 0
     local function matches(t)
         local e = env(t.e)
-        local text = format("%s\n%s\n%s", t.t or "", t.p or "", e and e.name or ""):lower()
+        local text = format("%s\n%s\n%s\n%s", t.t or "", t.p or "", e and e.name or "", t.gn or ""):lower()
         for _, word in ipairs(words) do
             if not text:find(word, 1, true) then return false end
         end
         return true
     end
-    local threads = inbox and inbox.threads or {}
-    local byId, launched = {}, {}
-    for _, t in ipairs(threads) do byId[t.e .. ":" .. t.id] = t end
+    -- Explicit groups take precedence over launcher nesting. Keep ungrouped launches
+    -- under their launcher in the same section, and hide idle orphan tasks until searched.
     for _, t in ipairs(threads) do
         local parent = t.par and byId[t.e .. ":" .. t.par]
         if not matches(t) then
             -- left out by the search
-        elseif parent and matches(parent) and groupOf(parent) == groupOf(t) then
+        elseif not t.g and not t.pin and parent and matches(parent) and groupOf(parent) == groupOf(t) then
             local key = t.e .. ":" .. t.par
             launched[key] = launched[key] or {}
             table.insert(launched[key], t)
-        elseif searching or not (t.par or t.ag) or parent or t.set or inWorking(t.s) or t.s == "waiting" or t.s == "approval" or t.s == "card" then
+        elseif searching or t.g or t.pin or not (t.par or t.ag) or parent or t.set or inWorking(t.s) or t.s == "waiting" or t.s == "approval" or t.s == "card" then
             table.insert(groups[groupOf(t)], t)
         end
     end
     local compact = compactList()
     local rowHeight = compact and Skin.Theme().compactHeight or Skin.Theme().rowHeight
     local y, rowIndex, headerIndex = 0, 0, 0
-    List.openHeight = 0 -- a search can leave Open out
-    -- While searching, every group opens on its matches (folding one lasts for this search),
-    -- and a group with none and nothing more to list hides.
     local folded = searching and search.folded or collapsed
-    local more = inbox and type(inbox.more) == "table" and inbox.more or {} -- an older companion sends none
-    local shownGroups = {}
-    for _, group in ipairs({ { "open", "Open" }, { "working", "Working" }, { "snoozed", "Snoozed" }, { "settled", "Settled" } }) do
-        if not searching or #groups[group[1]] > 0 or more[group[1]] then shownGroups[#shownGroups + 1] = group end
-    end
-    search.none:SetShown(#shownGroups == 0)
-    for _, group in ipairs(shownGroups) do
-        local key, label = group[1], group[2]
-        local parent = key == "open" and listChild or List.dockChild
+    local more = inbox and type(inbox.more) == "table" and inbox.more or {}
+    local function heading(parent, key, label, count, indent)
         headerIndex = headerIndex + 1
         local h = header(headerIndex, parent)
-        -- Only recent settled threads are listed; the count is all of them, as in T3.
-        local count = #groups[key]
-        if key == "settled" and not searching and inbox and inbox.settledTotal then count = math.max(count, inbox.settledTotal) end
+        h:SetWidth(SIZE.row - indent)
         h.text:SetText(label)
         h.count:SetText(count)
         Skin.PointGlyph(h.chevron, folded[key])
-        h:SetPoint("TOPLEFT", 0, -y)
+        h:SetPoint("TOPLEFT", indent, -y)
         h:SetScript("OnClick", function()
             folded[key] = not folded[key]
             renderList()
         end)
         h:Show()
         y = y + 28
-        if not folded[key] then
+        return not folded[key]
+    end
+    local function section(key, label, parent)
+        local count = #groups[key]
+        if count == 0 and not more[key] and (searching or key == "pinned") then return end
+        -- Only recent settled threads are listed. The count is all of them, as in T3.
+        if key == "settled" and not searching and inbox and inbox.settledTotal then count = math.max(count, inbox.settledTotal) end
+        if heading(parent, key, label, count, 0) then
             local placed = {}
             local function place(t, indent)
                 local id = t.e .. ":" .. t.id
@@ -1266,7 +1267,29 @@ local function renderList()
                 y = y + height + (compact and 1 or 2)
                 for _, child in ipairs(launched[id] or {}) do place(child, math.min(indent + 14, 42)) end
             end
-            for _, t in ipairs(groups[key]) do place(t, 0) end
+            -- Open and Snoozed list named groups first. Pinned and Settled keep each
+            -- group at its first member's position in the list.
+            local members = {}
+            for _, t in ipairs(groups[key]) do
+                if t.g then
+                    members[t.g] = members[t.g] or {}
+                    table.insert(members[t.g], t)
+                end
+            end
+            local groupsFirst = key == "open" or key == "snoozed"
+            for _, t in ipairs(groups[key]) do
+                local block = members[t.g]
+                if block and t == block[1] then
+                    if heading(parent, key .. ":" .. t.g, t.gn, #block, 12) then
+                        for _, member in ipairs(block) do place(member, 12) end
+                    end
+                elseif not t.g and not groupsFirst then
+                    place(t, 0)
+                end
+            end
+            if groupsFirst then
+                for _, t in ipairs(groups[key]) do if not t.g then place(t, 0) end end
+            end
             if more[key] then
                 local b = moreButton(key)
                 b:SetPoint("TOPLEFT", 4, -y - 2)
@@ -1274,9 +1297,14 @@ local function renderList()
                 y = y + 32
             end
         end
-        -- Open ends here: the dock's groups count from the top of the dock.
-        if key == "open" then List.openHeight, y = y, 0 end
     end
+    section("pinned", "Pinned", listChild)
+    section("open", "Open", listChild)
+    List.openHeight, y = y, 0
+    section("working", "Working", List.dockChild)
+    section("snoozed", "Snoozed", List.dockChild)
+    section("settled", "Settled", List.dockChild)
+    search.none:SetShown(headerIndex == 0)
     List.dockHeight = y
     listChild:SetHeight(math.max(List.openHeight, 1))
     List.dockChild:SetHeight(math.max(y, 1))
