@@ -4233,7 +4233,7 @@ do
     for _, mode in ipairs(MODES) do MODE[mode.id] = mode end
     local EFFORT_NAME = {
         low = "Low", medium = "Medium", high = "High", xhigh = "Extra high", max = "Max",
-        ultra = "Ultra", ultracode = "Ultracode", ultrathink = "Ultrathink", auto = "Auto",
+        ultra = "Ultra", persistent = "Persistent", ultracode = "Ultracode", ultrathink = "Ultrathink", auto = "Auto",
     }
     local function effortName(value) return EFFORT_NAME[value] or tostring(value):gsub("|", "||") end
     local pending -- { env, id, s, pv, m, ef, at }: a change sent for an open thread
