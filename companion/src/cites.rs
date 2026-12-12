@@ -1,4 +1,4 @@
-//! T3 Code's quotes of an assistant response ("Cite in composer", T3 0.1.11). A quote lives
+//! File selections (T3 0.1.16) and quotes of an assistant response ("Cite in composer", T3 0.1.11). A quote lives
 //! in a message's own text as `[Assistant quote](t3-citation://v1/<env>/<thread>/<message>
 //! ?text=…&start=…&end=…&prefix=…&suffix=…[&comment=…])`, read here as T3's
 //! packages/shared/src/assistantCitations.ts reads it. A link T3 wouldn't take (an unknown
@@ -152,10 +152,24 @@ pub fn parse_href(href: &str) -> Option<Cite> {
     fits.then_some(cite)
 }
 
+// File selections and comments on files or diffs all use nextFileCommentId.
+// Keep T3's label as written, including a PR number or "(before)" on a diff.
+// t3_thread_read gives only the label (basename and lines), not the context record
+// with the excerpt, path and optional comment. The thread in T3 has the rest.
+#[derive(Debug, PartialEq)]
+pub enum Quote {
+    Assistant(Cite),
+    File(String),
+}
+
 fn link() -> &'static Regex {
     static LINK: OnceLock<Regex> = OnceLock::new();
     // With the spaces around it, which its line of its own takes the place of.
-    LINK.get_or_init(|| Regex::new(r"[ \t]*\[Assistant quote\]\((t3-citation://v1/[^\s)]+)\)[ \t]*").unwrap())
+    LINK.get_or_init(|| Regex::new(concat!(
+        r"[ \t]*(?:\[Assistant quote\]\((t3-citation://v1/[^\s)]+)\)",
+        r"|\[([^\[\]\r\n]{1,200})\]",
+        r"\(t3-context://v1/review-comment/review-comment_file-comment-[0-9]+-[0-9]+\))[ \t]*",
+    )).unwrap())
 }
 
 /// How a quote's link starts: a message of yours with one may need reading whole.
@@ -190,7 +204,7 @@ pub fn capped(text: &str, max: usize) -> String {
 /// and those quotes in order. A link in code (a block, or between backticks) stays as
 /// written, as code. In a text T3 cut short (`cut`), a link cut off at its end says so
 /// instead of showing its encoded half.
-pub fn take_cites(text: &str, cut: bool) -> (String, Vec<Cite>) {
+pub fn take_cites(text: &str, cut: bool) -> (String, Vec<Quote>) {
     let text = text.replace(QUOTE_MARK, "");
     static FENCE: OnceLock<Regex> = OnceLock::new();
     let fence = FENCE.get_or_init(|| Regex::new(r"^\s*```").unwrap());
@@ -199,18 +213,21 @@ pub fn take_cites(text: &str, cut: bool) -> (String, Vec<Cite>) {
     let (mut prose, mut in_fence) = (String::new(), false);
     static CODE: OnceLock<Regex> = OnceLock::new();
     let code = CODE.get_or_init(|| Regex::new(r"`[^`\n]+`").unwrap());
-    let flush = |prose: &mut String, out: &mut String, cites: &mut Vec<Cite>| {
+    let flush = |prose: &mut String, out: &mut String, cites: &mut Vec<Quote>| {
         let spans: Vec<(usize, usize)> = code.find_iter(prose).map(|m| (m.start(), m.end())).collect();
         let marked = link().replace_all(prose, |c: &regex::Captures| {
             let whole = c.get(0).unwrap();
             let in_code = spans.iter().any(|(s, e)| whole.start() < *e && *s < whole.end());
-            match parse_href(&c[1]).filter(|_| !in_code) {
-                Some(cite) => {
-                    cites.push(cite);
-                    format!("\n{QUOTE_MARK}{}{QUOTE_MARK}\n", cites.len() - 1)
-                }
-                None => c[0].to_string(),
+            if in_code {
+                return c[0].to_string();
             }
+            let quote = match c.get(1) {
+                Some(href) => parse_href(href.as_str()).map(Quote::Assistant),
+                None => Some(Quote::File(c[2].to_string())),
+            };
+            let Some(quote) = quote else { return c[0].to_string() };
+            cites.push(quote);
+            format!("\n{QUOTE_MARK}{}{QUOTE_MARK}\n", cites.len() - 1)
         });
         out.push_str(&marked);
         prose.clear();
@@ -250,7 +267,14 @@ fn shown(text: &str) -> String {
 /// A quote as the segment the game draws: { q = quote, cm = comment }, both plain text in
 /// what the game's fonts have. What finds its source (`_c`) goes before the view does (see
 /// `link_quotes`).
-pub fn segment(cite: &Cite) -> Value {
+pub fn quote_segment(quote: &Quote) -> Value {
+    match quote {
+        Quote::File(label) => json!({ "q": drawable(&shown(label), Font::Text), "file": true }),
+        Quote::Assistant(cite) => segment(cite),
+    }
+}
+
+fn segment(cite: &Cite) -> Value {
     let mut seg = json!({ "q": drawable(&shown(&cite.text), Font::Text) });
     if let Some(comment) = cite.comment.as_deref().map(shown).filter(|c| !c.is_empty()) {
         seg["cm"] = json!(drawable(&comment, Font::Text));
@@ -276,11 +300,15 @@ pub fn sent(seg: &Value) -> std::borrow::Cow<'_, Value> {
 
 /// A quote in game markup, for the message's text (what the copy box shows, and an older
 /// addon draws): its lines after "> ", then the comment, in what the game's fonts have.
-pub fn markup(cite: &Cite, dim: &str) -> String {
+pub fn markup(quote: &Quote, dim: &str) -> String {
+    let (text, comment) = match quote {
+        Quote::File(label) => (label, None),
+        Quote::Assistant(cite) => (&cite.text, cite.comment.as_deref()),
+    };
     let fit = |t: String| drawable(&t, Font::Text);
-    let quote: Vec<String> = shown(&cite.text).split('\n').map(|l| format!("{dim}> {}|r", fit(l.replace('|', "||")))).collect();
+    let quote: Vec<String> = shown(text).split('\n').map(|l| format!("{dim}> {}|r", fit(l.replace('|', "||")))).collect();
     let mut out = quote.join("\n");
-    if let Some(comment) = cite.comment.as_deref().map(shown).filter(|c| !c.is_empty()) {
+    if let Some(comment) = comment.map(shown).filter(|c| !c.is_empty()) {
         out.push_str(&format!("\n{}", fit(comment.replace('|', "||"))));
     }
     out
@@ -645,9 +673,17 @@ mod tests {
         let h = href(&cite());
         let (text, cites) = take_cites(&format!("About [Assistant quote]({h}), explain\u{6} this.[Assistant quote]({h})"), false);
         assert_eq!(text, "About\n\u{6}0\u{6}\n, explain this.\n\u{6}1\u{6}\n");
-        assert_eq!(cites, vec![cite(), cite()]);
+        assert_eq!(cites, vec![Quote::Assistant(cite()), Quote::Assistant(cite())]);
         assert_eq!(mark_at("\u{6}1\u{6}"), Some(1));
         assert_eq!(mark_at("x\u{6}1\u{6}"), None);
+    }
+
+    #[test]
+    fn file_selections_response_quotes_and_diff_comments_keep_their_labels_and_order() {
+        let file = "[lib.rs L7](t3-context://v1/review-comment/review-comment_file-comment-1797100000000-2)";
+        let diff = "[#12 lib.rs L7 (before)](t3-context://v1/review-comment/review-comment_file-comment-1797100000000-3)";
+        let (_, quotes) = take_cites(&format!("{file} [Assistant quote]({}) {diff}", href(&cite())), false);
+        assert_eq!(quotes, vec![Quote::File("lib.rs L7".into()), Quote::Assistant(cite()), Quote::File("#12 lib.rs L7 (before)".into())]);
     }
 
     #[test]

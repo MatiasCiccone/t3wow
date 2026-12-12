@@ -1876,6 +1876,7 @@ end
 -- first byte, last byte }, ... }: where the quoted words are in what it's drawn from (its
 -- segment, or 0 for its text). Clicking a quote goes to its source and marks those words in
 -- the cited color for a moment, as T3 does.
+-- A file selection comes as { q = filename and lines, file = true }. T3 has the excerpt.
 UI.Quote = { HOLD = 2.7 }
 do
     local Quote = UI.Quote
@@ -1956,6 +1957,7 @@ do
 
     -- What a quote's tooltip says.
     function Quote.Tip(seg)
+        if seg.file then return "Click to open this thread in T3 and see the file or diff lines" end
         if seg.i then return "Click to go to the quoted message" end
         if seg.ea then return "Click to load earlier messages and go to the quoted one" end
         if seg.th then return "Quoted from another thread: click to open it" end
@@ -2402,7 +2404,7 @@ do
                 region, inset, dx = take("quote", quoteText), 0, QUOTE_INDENT
                 region:SetWidth(math.max(20, width - QUOTE_INDENT))
                 region:SetText((seg.q:gsub("|", "||")))
-                region.box:SetVertexColor(Skin.Color((seg.i or seg.ea or seg.th) and "accent" or "dim"))
+                region.box:SetVertexColor(Skin.Color((seg.file or seg.i or seg.ea or seg.th) and "accent" or "dim"))
                 region.box:Show()
                 region.chip.quote = seg
                 region.chip:Show()
@@ -3735,6 +3737,7 @@ do
         -- Clicked again while it's looked for: it still is.
         if seg.ea and Quote.pending and Quote.pending.id == seg.id and Quote.pending.where == here() then return end
         Quote.pending, Quote.next = nil, nil
+        if seg.file then return openInT3(selected.id, selected.env) end
         if seg.i then return Quote.Reveal(seg.id) end
         if seg.ea then
             local _, index = find(inbox and inbox.view, seg.id)

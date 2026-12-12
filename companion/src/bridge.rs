@@ -462,7 +462,7 @@ fn view_markdown(message: &Value, cut: bool) -> String {
 /// A message's text with each quote's mark (see cites::take_cites) put as the quote, its
 /// lines after "> " in a dim color, then its comment, in what the game's fonts have. An addon
 /// older than quotes draws it, and the copy box shows it.
-fn quotes_in_text(text: &str, cites: &[cites::Cite]) -> String {
+fn quotes_in_text(text: &str, cites: &[cites::Quote]) -> String {
     if cites.is_empty() {
         return text.to_string();
     }
@@ -4999,7 +4999,7 @@ impl Bridge {
                 files.push(Picture { key, source, label, order: position * 2 + 1, role });
             }
             let truncated = item["textTruncated"] == true;
-            // Your quotes of the agent's responses (T3's Cite in composer) each stand on a
+            // Your quotes of responses and file selections each stand on a
             // line of their own, drawn as a quote. The agent's own text is as it wrote it.
             let (raw, cites) = if kind == "user_message" { take_cites(str_of(&item["text"]), truncated) } else { (str_of(&item["text"]).to_string(), Vec::new()) };
             // With quotes, cut to size here ("…" and all), never inside a quote's mark.
@@ -5020,7 +5020,7 @@ impl Bridge {
             // quotes leaves a quote out of the segments (it shows after a /reload with this one).
             let mut segments = wow_segments(&raw, VIEW_TEXT_CHARS, &shown_files);
             for seg in segments.iter_mut().filter(|s| s["q"].is_u64()) {
-                *seg = cites.get(seg["q"].as_u64().unwrap_or(0) as usize).map_or(Value::Null, cites::segment);
+                *seg = cites.get(seg["q"].as_u64().unwrap_or(0) as usize).map_or(Value::Null, cites::quote_segment);
             }
             segments.retain(|s| !s.is_null());
             // Each code block carries a mark of its first line (`block_key`), from the very text

@@ -5009,6 +5009,18 @@ function lastSent() local q = queue() return q[#q] end
 function viewWith(items, more) return { e = 1, id = "t1", t = "Thread", s = "completed", items = items, more = more } end
 `;
 
+test("clicking a file selection opens the thread in T3 to see the selected lines", () => {
+  run(SHOWN + QUOTES + `
+local quote = { q = "my file.rs L4 to L6", file = true }
+inboxWith(ENVS, { threads = { thread }, view = viewWith({ { r = "u", x = "q", g = { quote } } }) })
+UI.Select(thread)
+local b = quoteButton(quote.q)
+b.scripts.OnClick(b, "LeftButton")
+assert(lastSent().t == "t3" and lastSent().id == "t1" and lastSent().e == "local", "didn't open the source thread")
+return "ok"
+`);
+});
+
 test("a quote of the agent's response draws as a quote, and clicking it goes to the words it quotes for a moment", () => {
   run(SHOWN + QUOTES + `
 local source = { r = "a", x = "Alpha |cffffd100beta|r gamma.", hl = { { "q1", 0, 17, 28 } } }
