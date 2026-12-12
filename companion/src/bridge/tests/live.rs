@@ -918,6 +918,7 @@ const WATCHED_TOOLS: &[&str] = &[
     "t3_pending_request",
     "t3_project_list",
     "t3_thread_configure",
+    "t3_thread_force_stop",
     "t3_thread_interrupt",
     "t3_thread_launch",
     "t3_thread_list",
