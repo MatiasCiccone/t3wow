@@ -141,6 +141,29 @@ impl FakeT3 {
         threads[0]["updatedAt"] = json!(updated_at);
     }
 
+    /// T3 0.1.16 lists and reads the awaited tasks without their user-action marks.
+    /// Only the completed tool call in activity says which ones need the user.
+    fn background_wait(&self, id: &str, needs_user: bool) {
+        let mut activity = self.activity.lock().unwrap();
+        let items = activity.entry("t1".into()).or_default();
+        let result = json!({ "matched": [id], "unmatched": [] });
+        let call = json!({
+            "toolName": "mcp__t3-code__t3_background_wait",
+            "input": { "taskIds": [id], "waiting": true, "needsUserAction": needs_user },
+            "output": { "content": result.to_string(), "structuredContent": result }
+        });
+        items.push(json!({ "position": items.len(), "visibility": "local", "type": "dynamic_tool", "status": "completed", "text": call.to_string() }));
+        items.push(json!({ "position": items.len(), "type": "assistant_message", "text": "Waiting" }));
+        items.push(json!({ "position": items.len(), "type": "checkpoint", "text": "[]" }));
+        let mut threads = self.threads.lock().unwrap();
+        threads[0]["itemCount"] = json!(items.len());
+        threads[0]["pendingRequestCount"] = json!(0);
+        let tasks = threads[0].as_object_mut().unwrap().entry("pendingBackgroundTasks").or_insert_with(|| json!([]));
+        if !tasks.as_array().unwrap().iter().any(|task| task["taskId"] == id) {
+            tasks.as_array_mut().unwrap().push(json!({ "kind": "command", "taskId": id, "awaited": true }));
+        }
+    }
+
     /// The thread a read asks for (the first one if it names none).
     fn thread(&self, id: &Value) -> Value {
         let threads = self.threads.lock().unwrap();
@@ -332,6 +355,7 @@ impl T3 for FakeT3 {
                 }
                 // Like T3, the list has no pending-question count or branch: only a thread read does.
                 for t in &mut threads {
+                    t["waitingForInput"] = json!(t["pendingRequestCount"].as_u64().unwrap_or(0) > 0);
                     t.as_object_mut().unwrap().remove("pendingRequestCount");
                     t.as_object_mut().unwrap().remove("branch");
                 }
@@ -1382,6 +1406,38 @@ fn a_running_fork_doesnt_make_the_thread_it_came_from_wait() {
 }
 
 #[test]
+fn only_a_background_wait_that_needs_the_user_shows_input_and_notifies() {
+    let mut rig = Rig::new(6_500_000);
+    rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [{ "s": 1, "t": "ui", "o": true }, { "s": 2, "t": "open", "id": "t1" }] }));
+    rig.bridge.tick();
+
+    let t3 = rig.t3.clone();
+    let mut check = |minute, status: &str, alerts| {
+        rig.t3.set("waiting", &format!("2026-11-06T10:{minute:02}:00Z"));
+        rig.advance(15_000);
+        rig.bridge.tick();
+        let snapshot = rig.bridge.snapshot();
+        assert_eq!(snapshot["threads"][0]["s"], status);
+        assert_eq!(snapshot["view"]["s"], status);
+        assert!(snapshot["view"]["ask"].is_null() && snapshot["view"]["approval"].is_null() && snapshot["view"]["card"].is_null());
+        assert_eq!(rig.bridge.events.iter().filter(|e| e["e"] == "local" && e["s"] == "waiting").count(), alerts);
+    };
+    t3.background_wait("build", false);
+    check(1, "running", 0);
+    t3.background_wait("login", true);
+    check(2, "waiting", 1);
+    check(3, "waiting", 1);
+    // The sign-in ended. Its mark is still in activity, but only the build remains.
+    t3.threads.lock().unwrap()[0]["pendingBackgroundTasks"].as_array_mut().unwrap().pop();
+    check(4, "running", 1);
+    // The agent can also clear a mark while it keeps waiting on the same task.
+    t3.background_wait("build", true);
+    check(5, "waiting", 2);
+    t3.background_wait("build", false);
+    check(6, "running", 2);
+}
+
+#[test]
 fn a_run_t3_lists_as_waiting_while_it_ends_stays_working_and_only_notifies_finished() {
     let mut rig = Rig::new(6_500_000);
     rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [{ "s": 1, "t": "ui", "o": true }, { "s": 2, "t": "open", "id": "t1" }] }));
@@ -1565,8 +1621,8 @@ fn only_a_card_still_waiting_here_needs_you() {
     assert_eq!(waiting_card(&item("secret_request", "waiting", "inherited")), None);
     assert_eq!(waiting_card(&item("dynamic_tool", "running", "local")), None);
     // The latest items: from the end of a long thread, from the start of a short one.
-    assert_eq!(pending_read_args("t", 50)["afterPosition"], json!(45));
-    assert!(pending_read_args("t", 4)["afterPosition"].is_null());
+    assert_eq!(pending_read_args(&json!({ "itemCount": 50 }))["afterPosition"], json!(45));
+    assert!(pending_read_args(&json!({ "itemCount": 4 }))["afterPosition"].is_null());
 }
 
 #[test]

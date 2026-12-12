@@ -203,7 +203,7 @@ fn pull_request_links(thread: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// Waiting on a question, an approval, or a card only T3 can answer.
+/// Waiting on a question, a user action, an approval, or a card only T3 can answer.
 fn needs_you(status: &str) -> bool {
     status == "waiting" || status == "approval" || status == CARD
 }
@@ -239,10 +239,43 @@ fn from_after(after: Option<u64>) -> Value {
     after.map_or(json!(-1), |after| json!(after))
 }
 
-/// The read that checks what a working thread waits on: its pending count, and its latest
-/// few activity items (titles only), where a waiting card shows. `item_count` is the
-/// thread's from its list.
-fn pending_read_args(id: &str, item_count: u64) -> Value {
+fn awaited_tasks(thread: &Value) -> impl Iterator<Item = &str> {
+    thread["pendingBackgroundTasks"].as_array().into_iter().flatten().filter(|t| t["awaited"] == true).filter_map(|t| t["taskId"].as_str())
+}
+
+/// T3 0.1.16 leaves needsUserAction out of both task summaries. Read the latest
+/// successful mark for each still-awaited task, including calls that cleared the mark.
+fn background_input(read: &Value) -> Option<String> {
+    let mut tasks: HashSet<_> = awaited_tasks(&read["thread"]).collect();
+    for item in read["items"].as_array()?.iter().rev() {
+        if tasks.is_empty() {
+            break;
+        }
+        if item["type"] != "dynamic_tool" || item["visibility"] != "local" || item["status"] != "completed" {
+            continue;
+        }
+        let Ok(call) = serde_json::from_str::<Value>(str_of(&item["text"])) else { continue };
+        if !matches!(str_of(&call["toolName"]), "mcp__t3-code__t3_background_wait" | "t3_background_wait") {
+            continue;
+        }
+        let input = &call["input"];
+        for id in call["output"]["structuredContent"]["matched"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if tasks.remove(id) && input["waiting"] != false && input["needsUserAction"] == true {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// The pending count and the latest card titles usually suffice. Only for an awaited
+/// task, read enough recent activity to see the wait call and the ids T3 matched.
+fn pending_read_args(thread: &Value) -> Value {
+    let id = &thread["threadId"];
+    if awaited_tasks(thread).next().is_some() {
+        return json!({ "threadId": id, "view": "activity", "limit": 50, "maxCharsPerItem": 1500 });
+    }
+    let item_count = thread["itemCount"].as_u64().unwrap_or(0);
     let mut args = json!({ "threadId": id, "view": "activity", "limit": CARD_LOOKBACK, "maxCharsPerItem": 1 });
     if let Some(after) = item_count.checked_sub(CARD_LOOKBACK + 1) {
         args["afterPosition"] = json!(after);
@@ -251,8 +284,8 @@ fn pending_read_args(id: &str, item_count: u64) -> Value {
 }
 
 /// T3 stores a run whose turn just ended as "waiting" until it has wrapped the run up, and
-/// its own sidebar counts that as working: only a pending request waits on you. So what T3
-/// says goes in as working, and "waiting" here always means its pending count said so.
+/// its own sidebar counts that as working. Only the pending check can tell whether
+/// the thread actually needs you.
 fn read_as_working_if_waiting(thread: &mut Value) {
     if thread["status"] == "waiting" {
         thread["status"] = json!("running");
@@ -2044,14 +2077,14 @@ struct Pending {
     /// The thread's `updatedAt` when read, and when that was.
     updated: String,
     read_at: i64,
-    /// What it waits on: None, or the status the game shows ("waiting" for a question,
+    /// What it waits on: None, or the status the game shows ("waiting" for a question or user action,
     /// "approval" for a permission prompt, which T3's pending list leaves out, CARD for a
     /// card only T3 can answer).
     status: Option<&'static str>,
     /// The card, when it waits on one.
     card: Option<Card>,
     /// The request behind the status, as T3's notifications key it: the newest question,
-    /// or the card. None for an approval: T3's tools don't give its id.
+    /// task or card. None for an approval: T3's tools don't give its id.
     request: Option<String>,
 }
 
@@ -3866,12 +3899,6 @@ impl Bridge {
         Some((listed.env.clone(), str_of(&thread["threadId"]).to_string(), str_of(&thread["updatedAt"]).to_string()))
     }
 
-    /// The `i`th thread's item count, from its list.
-    fn listed_item_count(&self, i: usize) -> u64 {
-        let listed = self.poll_run.as_ref().and_then(|run| run.listed.as_ref());
-        listed.and_then(|l| l.threads.get(i)).and_then(|t| t["itemCount"].as_u64()).unwrap_or(0)
-    }
-
     fn listed_mut(&mut self) -> Option<&mut Listed> {
         self.poll_run.as_mut()?.listed.as_mut()
     }
@@ -3886,13 +3913,15 @@ impl Bridge {
         }
     }
 
-    /// A working thread whose agent waits on a question shows as "waiting" (Needs you),
+    /// A thread waiting on a question or a user action shows as "waiting" (Needs you),
     /// as in T3's sidebar, so it notifies and leaves the Working group; one waiting on a
     /// card only T3 can answer shows as CARD. The thread (its pending count and its latest
     /// few items) is read again only when it changed or the read is old.
     fn check_question(&mut self, i: usize) -> Result<(), T3Error> {
-        let Some((env, id, updated)) = self.listed_thread(i) else { return Ok(()) };
-        let key = format!("{env}:{id}");
+        let Some(listed) = self.poll_run.as_ref().and_then(|run| run.listed.as_ref()) else { return Ok(()) };
+        let Some(thread) = listed.threads.get(i) else { return Ok(()) };
+        let key = format!("{}:{}", listed.env, str_of(&thread["threadId"]));
+        let updated = str_of(&thread["updatedAt"]).to_string();
         let now = self.now_ms();
         let known = match self.pending_counts.get(&key) {
             Some(p) if p.updated == updated && now - p.read_at < PENDING_RECHECK_MS => Some(p.status),
@@ -3905,14 +3934,19 @@ impl Bridge {
             self.mark_waiting(i, key, status);
             return Ok(());
         }
-        let args = with_args(pending_read_args(&id, self.listed_item_count(i)), &self.env_arg(&env));
+        let args = with_args(pending_read_args(thread), &self.env_arg(&listed.env));
         match self.client.call("t3_thread_read", args) {
             Ok(read) if read["thread"]["pendingRequestCount"].as_u64().unwrap_or(0) == 0 => {
                 // The newest waiting card, as T3's sidebar picks it.
-                let found = read["items"].as_array().into_iter().flatten().rev().find_map(|item| Some((waiting_card(item)?, item["itemId"].as_str().map(str::to_string))));
-                let (card, request) = found.unzip();
-                let status = card.is_some().then_some(CARD);
-                self.pending_counts.insert(key.clone(), Pending { updated, read_at: now, status, card, request: request.flatten() });
+                let mut items = read["items"].as_array().into_iter().flatten().rev().take(CARD_LOOKBACK as usize);
+                let (status, card, request) = match items.find_map(|item| Some((waiting_card(item)?, item))) {
+                    Some((card, item)) => (Some(CARD), Some(card), item["itemId"].as_str().map(str::to_string)),
+                    None => {
+                        let task = background_input(&read);
+                        (task.as_ref().map(|_| "waiting"), None, task)
+                    }
+                };
+                self.pending_counts.insert(key.clone(), Pending { updated, read_at: now, status, card, request });
                 self.mark_waiting(i, key, status);
             }
             // Something's pending: what it is comes next.
@@ -4976,7 +5010,10 @@ impl Bridge {
         }
         let more = messages.len() > items.len() || earlier;
         let pending = thread["pendingRequestCount"].as_u64().unwrap_or(0) > 0;
-        let status = if pending && working(str_of(&thread["status"])) { "waiting" } else { str_of(&thread["status"]) };
+        let background = self.pending_counts.get(&format!("{env}:{id}")).is_some_and(|p| {
+            p.status == Some("waiting") && awaited_tasks(thread).any(|id| Some(id) == p.request.as_deref())
+        });
+        let status = if (pending || background) && working(str_of(&thread["status"])) { "waiting" } else { str_of(&thread["status"]) };
         let mut built = json!({
             "e": env,
             "id": id,
