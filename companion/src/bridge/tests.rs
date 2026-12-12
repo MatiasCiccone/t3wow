@@ -413,6 +413,9 @@ impl T3 for FakeT3 {
                     items
                         .into_iter()
                         .map(|mut it| {
+                            // T3 0.1.16's timelineItem returns the inline link in text, but
+                            // leaves out the composer context holding the file excerpt.
+                            it.as_object_mut().unwrap().remove("context");
                             cut_text(&mut it, max, 0);
                             it
                         })
@@ -2734,6 +2737,26 @@ fn copying_works_at_every_trust_level_but_only_when_signed() {
     rig.bridge.tick();
     assert_eq!(outcome(&rig, 4), json!({ "s": 4, "ok": false, "x": UNSIGNED_REASON }));
     assert_eq!(*copied.lock().unwrap(), ["plain"]);
+}
+
+#[test]
+fn a_file_selection_reaches_the_game_as_a_quote_with_its_filename_and_lines() {
+    let mut rig = Rig::new(23_000_000);
+    let link = "[my file.rs L4 to L6](t3-context://v1/review-comment/review-comment_file-comment-1797100000000-1)";
+    let mut messages = conversation(&[&format!("Explain {link} please."), link]);
+    messages[0]["context"] = json!({ "version": 1, "records": [{
+        "version": 1, "kind": "review-comment", "contextId": "review-comment_file-comment-1797100000000-1",
+        "label": "my file.rs L4 to L6", "sectionId": "file:src/my file.rs", "sectionTitle": "File excerpt",
+        "filePath": "src/my file.rs", "rangeLabel": "L4 to L6", "startIndex": 3, "endIndex": 5,
+        "text": "", "diff": "fn run() {\n    go();\n}"
+    }] });
+    rig.t3.messages.lock().unwrap().insert("t1".into(), messages);
+    rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [{ "s": 1, "t": "ui", "o": true }, { "s": 2, "t": "open", "id": "t1" }] }));
+    rig.bridge.tick();
+    let items = view_items(&rig);
+    assert_eq!(items[0]["g"], json!(["Explain", { "q": "my file.rs L4 to L6", "file": true }, "please."]));
+    assert_eq!(items[0]["x"], "Explain\n|cff808080> my file.rs L4 to L6|r\nplease.");
+    assert!(items[1]["g"].is_null(), "only user messages carry file selections");
 }
 
 #[test]
