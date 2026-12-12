@@ -402,13 +402,17 @@ impl T3 for FakeT3 {
                 let limit = args["limit"].as_u64().unwrap_or(100) as usize;
                 let Some(after) = args["afterPosition"].as_i64() else {
                     // No position: the newest `limit` items, oldest first, as T3 0.1.10 reads.
-                    let page: Vec<Value> = all[all.len().saturating_sub(limit)..].to_vec();
-                    return Ok(json!({
+                    let start = all.len().saturating_sub(limit);
+                    let page = &all[start..];
+                    let mut result = json!({
                         "thread": self.thread(&args["threadId"]),
                         "items": page,
                         "hasMore": false,
-                        "earlierPosition": page.first().map(|m| m["position"].clone()),
-                    }));
+                    });
+                    if start > 0 && !page.is_empty() {
+                        result["earlierPosition"] = page[0]["position"].clone();
+                    }
+                    return Ok(result);
                 };
                 let rest: Vec<Value> = all.into_iter().filter(|m| m["position"].as_i64().unwrap() > after).collect();
                 let page: Vec<Value> = rest.iter().take(limit).cloned().collect();
@@ -484,6 +488,16 @@ impl T3 for FakeT3 {
         self.uploads.lock().unwrap().push((relative_url.to_string(), content_type.to_string(), bytes.len()));
         Ok(())
     }
+}
+
+#[test]
+fn fake_t3_only_returns_an_earlier_position_when_the_newest_page_skips_items() {
+    let t3 = FakeT3::new();
+    t3.activity.lock().unwrap().insert("t1".into(), vec![json!({ "position": 3 }), json!({ "position": 8 })]);
+    let read = |limit: usize| t3.call("t3_thread_read", json!({ "threadId": "t1", "view": "activity", "limit": limit })).unwrap();
+
+    assert!(read(2).get("earlierPosition").is_none());
+    assert_eq!(read(1)["earlierPosition"], 8);
 }
 
 #[derive(Default)]
