@@ -4527,14 +4527,14 @@ do
     })
 
     -- Model, effort, then Send or Stop run along the bottom of the card, from its right edge.
-    function Selectors.PlaceRow(button)
+    function Selectors.PlaceRow(button, force)
         local effort = Selectors.effortShown
         effortMenu:ClearAllPoints()
-        effortMenu:SetPoint("RIGHT", button, "LEFT", -6, 0)
+        effortMenu:SetPoint("RIGHT", force or button, "LEFT", -6, 0)
         modelMenu:ClearAllPoints()
-        modelMenu:SetPoint("RIGHT", effort and effortMenu or button, "LEFT", -6, 0)
-        local used = 22 + button:GetWidth() + (effort and (EFFORT_WIDTH + 6) or 0)
-        modelMenu:SetWidth(math.min(220, math.max(110, inputBg:GetWidth() - used)))
+        modelMenu:SetPoint("RIGHT", effort and effortMenu or force or button, "LEFT", -6, 0)
+        local used = 22 + button:GetWidth() + (force and force:GetWidth() + 6 or 0) + (effort and (EFFORT_WIDTH + 6) or 0)
+        modelMenu:SetWidth(math.min(220, math.max(force and 64 or 110, inputBg:GetWidth() - used)))
     end
 
     local permissionMenu = chip("T3WoWPermissionMenu", PERMISSION_WIDTH, {})
@@ -5293,16 +5293,29 @@ reload:SetPoint("LEFT", refresh, "RIGHT", 6, 0)
 local send = button(inputBg, "Send", 64, sendCurrent, "primary")
 send:SetHeight(24)
 send:SetPoint("BOTTOMRIGHT", inputBg, "BOTTOMRIGHT", -8, 6)
-local stop = button(inputBg, "Stop", 76, function()
+function UI.Stop(force)
     if not selected or selected.new then return end
     if blockedReason("stop") then return UI.Notice(blockedReason("stop")) end
-    local s = ns.Link.Send({ t = "stop", e = selected.env, id = selected.id })
+    local listed = selectedThread()
+    if force and not (listed and listed.force) then return end
+    local s = ns.Link.Send({ t = force and "forceStop" or "stop", e = selected.env, id = selected.id, run = force and listed.force or nil })
     stopping = { env = selected.env, id = selected.id, s = s, at = GetTime() }
     UI.Refresh()
-end)
+end
+local stop = button(inputBg, "Stop", 76, function() UI.Stop(false) end)
 stop:SetHeight(24)
 stop:SetPoint("BOTTOMRIGHT", inputBg, "BOTTOMRIGHT", -8, 6)
 stop:Hide()
+stop.force = button(inputBg, "Force Stop", 90, function() UI.Stop(true) end)
+stop.force:SetHeight(24)
+stop.force:SetPoint("RIGHT", stop, "LEFT", -6, 0)
+stop.force:Hide()
+stop.force:HookScript("OnEnter", function(self)
+    Skin.Tooltip:SetOwner(self, "ANCHOR_TOP")
+    Skin.Tooltip:AddLine("This run ignored Stop. Force Stop can kill its agent process.")
+    Skin.Tooltip:Show()
+end)
+stop.force:HookScript("OnLeave", function() Skin.Tooltip:Hide() end)
 -- An agent's question is answered from the same place.
 askSend:SetParent(inputBg)
 askSend:SetHeight(24)
@@ -5316,9 +5329,12 @@ function UI.ComposerButton()
     local writing = input:GetText():find("%S") ~= nil or #Paste.For(Paste.DraftKey()) > 0
     local answering = pendingAsk() ~= nil
     local showStop = ((listed ~= nil and UI.Stoppable(listed.s)) or isStopping) and not writing and not answering
+    local showForce = showStop and not isStopping and listed.force ~= nil
     stop:SetShown(showStop)
+    stop.force:SetShown(showForce)
+    stop.force:SetEnabled(not blockedReason("stop"))
     send:SetShown(not showStop and not answering)
-    Selectors.PlaceRow((answering and askSend) or (showStop and stop) or send)
+    Selectors.PlaceRow((answering and askSend) or (showStop and stop) or send, showForce and stop.force)
 end
 
 local statusLine = frame:CreateFontString(nil, "OVERLAY")
@@ -6227,6 +6243,8 @@ local function takeOutcomes(data)
         if type(o) == "table" and stopping and o.s == stopping.s then
             if o.ok and o.st == "stopping" then
                 stopping.taken = true
+            elseif o.ok and o.st == "forced" then
+                stopping = nil
             else
                 stopping = nil
                 said = o.ok and "Nothing to stop: the run had already ended." or format("|cffff4040Couldn't stop: %s|r", tostring(o.x or "failed"))
@@ -6515,7 +6533,7 @@ frame:SetScript("OnUpdate", function(_, delta)
         renderView()
     end
     if stopping and GetTime() - stopping.at >= STOP_TIMEOUT then
-        notice = stopping.taken and "Still running after Stop: press it again, or stop it in T3."
+        notice = stopping.taken and "Still running after Stop."
             or "No word back on Stop: press it again."
         UI.noticeKept = nil
         stopping = nil

@@ -349,13 +349,26 @@ impl T3 for FakeT3 {
             // As T3 answers: the interrupt is requested for a run under way; with none, it
             // says so (or names how the last run ended).
             "t3_thread_interrupt" => {
-                let status = str_of(&self.thread(&args["threadId"])["status"]).to_string();
-                let answer = match status.as_str() {
+                let thread = self.thread(&args["threadId"]);
+                let answer = match str_of(&thread["status"]) {
                     s if working(s) => "interrupt_requested",
                     s @ ("completed" | "failed" | "cancelled" | "interrupted" | "rolled_back") => s,
                     _ => "no_active_run",
                 };
-                json!({ "threadId": args["threadId"], "runId": null, "status": answer })
+                let run = (answer != "no_active_run").then(|| thread["activeRunId"].as_str().unwrap_or("run-1"));
+                json!({ "threadId": args["threadId"], "runId": run, "status": answer })
+            }
+            "t3_thread_force_stop" => {
+                let mut threads = self.threads.lock().unwrap();
+                let Some(thread) = threads.iter_mut().find(|t| t["threadId"] == args["threadId"]) else {
+                    return Err(T3Error::Other("thread not found".into()));
+                };
+                if args["runId"] != thread["activeRunId"].as_str().unwrap_or("run-1") {
+                    return Err(T3Error::Other("thread_not_interruptible: A new turn started, so nothing was force stopped.".into()));
+                }
+                thread["status"] = json!("interrupted");
+                thread["activeRunId"] = Value::Null;
+                json!({ "outcome": "killed", "sharedWithThreadIds": [] })
             }
             "t3_project_list" => {
                 let env = args["environmentId"].as_str().unwrap_or("local");
@@ -382,6 +395,7 @@ impl T3 for FakeT3 {
                     t["pinned"] = json!(t["pinnedAt"].is_string());
                     t["waitingForInput"] = json!(t["pendingRequestCount"].as_u64().unwrap_or(0) > 0);
                     t.as_object_mut().unwrap().remove("pendingRequestCount");
+                    t.as_object_mut().unwrap().remove("activeRunId");
                     t.as_object_mut().unwrap().remove("branch");
                 }
                 // A page at a time, as T3 pages: at most 100 from the cursor on.
@@ -3792,6 +3806,48 @@ fn every_stop_tells_the_game_how_it_went_and_stopping_ends_once_the_run_has() {
     rig.t3.set("completed", "2026-11-06T10:08:00Z");
     poll(&mut rig);
     assert_eq!(last_note(&rig), "stop failed: thread_not_interruptible: it runs elsewhere");
+}
+
+#[test]
+fn force_stop_is_an_explicit_second_command_for_the_run_that_ignored_stop() {
+    let mut rig = Rig::new(31_000_000);
+    rig.t3.versions.lock().unwrap().extend([("local".into(), "0.1.16"), ("mac".into(), "0.1.16")]);
+    // The list names a queued follow-up. Only a thread read names the run still active.
+    rig.t3.threads.lock().unwrap()[0]["latestRunId"] = json!("next");
+    rig.t3.threads.lock().unwrap()[0]["activeRunId"] = json!("stuck");
+    rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [{ "s": 1, "t": "ui", "o": true }] }));
+    rig.bridge.tick();
+    let offer = |rig: &Rig| rig.bridge.snapshot()["threads"].as_array().unwrap().iter().find(|t| t["e"] == 2).unwrap()["force"].clone();
+    let stop = json!({ "t": "stop", "e": "mac", "id": "t1" });
+    let force = json!({ "t": "forceStop", "e": "mac", "id": "t1", "run": "stuck" });
+    rig.bridge.run("c1", None, stop.clone(), true);
+    assert!(offer(&rig).is_null());
+    assert_eq!(rig.bridge.run("c1", None, force.clone(), true).unwrap()["ok"], false);
+    rig.advance(65_000);
+    rig.bridge.tick();
+    assert_eq!(offer(&rig), "stuck");
+    assert!(rig.t3.calls_to("t3_thread_force_stop").is_empty());
+
+    // A new run starts between the update reaching the game and the click.
+    rig.t3.threads.lock().unwrap()[0]["activeRunId"] = json!("next");
+    let refused = rig.bridge.run("c1", None, force, true).unwrap();
+    assert!(str_of(&refused["x"]).contains("A new turn started"));
+    assert_eq!(rig.t3.thread(&json!("t1"))["status"], "running");
+    assert!(offer(&rig).is_null());
+    rig.advance(65_000);
+    rig.bridge.tick();
+    assert!(offer(&rig).is_null());
+
+    rig.bridge.run("c1", None, stop, true);
+    rig.advance(65_000);
+    rig.bridge.tick();
+    let result = rig.bridge.run("c1", None, json!({ "t": "forceStop", "e": "mac", "id": "t1", "run": offer(&rig) }), true).unwrap();
+    assert_eq!(result["st"], "forced");
+    assert_eq!(rig.t3.calls_to("t3_thread_force_stop"), vec![
+        json!({ "environmentId": "mac", "threadId": "t1", "runId": "stuck" }),
+        json!({ "environmentId": "mac", "threadId": "t1", "runId": "next" }),
+    ]);
+    assert!(offer(&rig).is_null());
 }
 
 /// The `lid` an update in a slot carries.

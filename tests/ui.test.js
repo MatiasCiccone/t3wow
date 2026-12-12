@@ -1359,6 +1359,33 @@ return "ok"
 `);
 });
 
+test("Force Stop is a separate click for the stuck run on the selected machine", () => {
+  run(`
+local t = { e = 2, id = "t1", t = "Thread", s = "running", at = time(), p = "" }
+inboxWith(ENVS, { threads = { t } })
+UI.Select(t)
+local force = find("Button", "Force Stop")
+assert(force and not force.shown)
+click("Stop")
+local s = sent().s
+inboxWith(ENVS, { threads = { t }, out = { { s = s, ok = true, st = "stopping" } } })
+tick(65)
+assert(not force.shown and not sent(), "timeout alone escalated Stop")
+t.force = "run-a"
+inboxWith(ENVS, { threads = { t }, trust = "readonly" })
+assert(not force.enabled)
+inboxWith(ENVS, { threads = { t } })
+assert(force.shown and force.enabled and find("Button", "Stop").shown)
+click("Force Stop")
+assert(sent().t == "forceStop" and sent().run == "run-a" and sent().e == "mac" and sent().id == "t1")
+assert(not force.shown and not find("Button", "Stopping…").enabled)
+t.force = nil
+inboxWith(ENVS, { threads = { t }, out = { { s = sent().s, ok = true, st = "forced" } } })
+assert(not force.shown and not showing("Nothing to stop"))
+return "ok"
+`);
+});
+
 // The shown font string whose text matches the Lua pattern.
 const SHOWN = `
 function shownString(pattern)

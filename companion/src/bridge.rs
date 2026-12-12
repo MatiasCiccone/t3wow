@@ -612,6 +612,8 @@ const FRESH_CONTEXT_SINCE: [u64; 3] = [0, 1, 8];
 /// an input it doesn't know, and so does a linked machine's older T3 a launch is passed on to.
 const GENERATE_TITLE_SINCE: [u64; 3] = [0, 1, 12];
 
+const FORCE_STOP_SINCE: [u64; 3] = [0, 1, 16];
+
 /// Whether a T3 that reports this server version is `since` or later. A version that
 /// doesn't read as numbers (none, from a T3 too old to say) isn't.
 fn runs_at_least(version: &str, since: [u64; 3]) -> bool {
@@ -1152,9 +1154,8 @@ pub struct Bridge {
     /// This UI session's sends from the game (their command number) and the message id T3
     /// answered each with.
     sent_messages: Vec<(u64, String)>,
-    /// Threads T3 is stopping at the game's word ("env:id"), with when it was asked: the
-    /// next list that shows one no longer working says "Stopped.".
-    stopping: HashMap<String, i64>,
+    /// Threads T3 is stopping at the game's word ("env:id").
+    stopping: HashMap<String, PendingStop>,
     /// Why signals stopped (this game process used every signal file, or they can't be
     /// written), until WoW restarts.
     signals_out: Option<String>,
@@ -2212,6 +2213,15 @@ const RUNTIME_MODES: [&str; 4] = ["approval-required", "auto-accept-edits", "aut
 /// Command outcomes stay in the updates this long (the game takes each once), at most this many.
 const OUTCOME_KEEP_MS: i64 = 60_000;
 const OUTCOMES_KEPT: usize = 8;
+
+struct PendingStop {
+    at: i64,
+    run: String,
+    can_force: bool,
+}
+
+/// Offer Force Stop only once a fresh read still shows the interrupted run a minute later.
+const FORCE_STOP_AFTER_MS: i64 = 60_000;
 /// A Stop whose run hasn't ended after this long is no longer waited on.
 const STOP_PATIENCE_MS: i64 = 300_000;
 /// How long one tick runs poll steps before it returns.
@@ -3285,11 +3295,32 @@ impl Bridge {
                         stop_state = Some("idle");
                     } else {
                         let now = self.now_ms();
-                        self.stopping.retain(|_, at| now - *at < STOP_PATIENCE_MS);
-                        self.stopping.insert(key, now);
+                        self.stopping.retain(|_, stop| now - stop.at < STOP_PATIENCE_MS);
+                        let run = if stopped["status"] == "interrupt_requested" && self.runs_at_least_on(&env, FORCE_STOP_SINCE) {
+                            str_of(&stopped["runId"])
+                        } else {
+                            ""
+                        };
+                        self.stopping.insert(key, PendingStop { at: now, run: run.into(), can_force: false });
                         self.note("Stopping.");
                         stop_state = Some("stopping");
                     }
+                }
+                "forceStop" => {
+                    let key = format!("{env}:{id}");
+                    let run = str_of(&command["run"]);
+                    let stop = self.stopping.get_mut(&key).filter(|stop| stop.can_force && stop.run == run)
+                        .ok_or_else(|| T3Error::Other("that run is no longer waiting for Force Stop".into()))?;
+                    stop.can_force = false;
+                    // T3 checks the same run again in case a newer one started since the click.
+                    let result = self.client.call("t3_thread_force_stop", with_args(json!({ "threadId": id, "runId": run }), &env_arg))?;
+                    self.stopping.remove(&key);
+                    self.note(match str_of(&result["outcome"]) {
+                        "shared" => "Turn stopped. The agent is still running for other threads.",
+                        "releasing" => "Turn stopped. The agent is still shutting down.",
+                        _ => "Force stopped.",
+                    });
+                    stop_state = Some("forced");
                 }
                 // Brings T3 to the front on that thread (T3's own t3code:// link), for what only
                 // T3 can do, like approving a command.
@@ -4019,6 +4050,15 @@ impl Bridge {
         let args = with_args(pending_read_args(thread), &self.env_arg(&listed.env));
         match self.client.call("t3_thread_read", args) {
             Ok(read) if read["thread"]["pendingRequestCount"].as_u64().unwrap_or(0) == 0 => {
+                // The list's latestRunId can be a queued follow-up. The read names the
+                // active run, the one T3 checks again when Force Stop is clicked.
+                if let Some(stop) = self.stopping.get_mut(&key).filter(|s| !s.run.is_empty() && now - s.at >= FORCE_STOP_AFTER_MS) {
+                    if read["thread"]["activeRunId"] == stop.run {
+                        stop.can_force = true;
+                    } else {
+                        self.stopping.remove(&key);
+                    }
+                }
                 // The newest waiting card, as T3's sidebar picks it.
                 let mut items = read["items"].as_array().into_iter().flatten().rev().take(CARD_LOOKBACK as usize);
                 let (status, card, request) = match items.find_map(|item| Some((waiting_card(item)?, item))) {
@@ -4644,7 +4684,8 @@ impl Bridge {
     fn track_status(&mut self, env: &str, thread: &Value, seen_at: i64) {
         let key = format!("{env}:{}", str_of(&thread["threadId"]));
         let status = str_of(&thread["status"]).to_string();
-        if !working(&status) && self.stopping.remove(&key).is_some() {
+        if !working(&status) && self.stopping.get(&key).is_some_and(|stop| seen_at >= stop.at) {
+            self.stopping.remove(&key);
             self.note("Stopped.");
         }
         let before = self.last_status.insert(key.clone(), status.clone());
@@ -5968,6 +6009,9 @@ impl Bridge {
                 }
                 if let Some(started) = t["runStartedAt"].as_i64() {
                     entry["st"] = json!(started);
+                }
+                if let Some(stop) = self.stopping.get(&format!("{env}:{}", str_of(&t["threadId"]))).filter(|s| s.can_force) {
+                    entry["force"] = json!(stop.run);
                 }
                 if let Some(launcher) = t["launcher"].as_str() {
                     entry["par"] = json!(launcher);
