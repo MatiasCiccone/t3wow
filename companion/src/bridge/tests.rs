@@ -78,6 +78,9 @@ fn as_t3_lists(mut thread: Value) -> Value {
     if thread.as_object_mut().unwrap().remove("pinnedAt").is_some_and(|at| at.is_string()) {
         thread["pinned"] = json!(true);
     }
+    if thread["relationshipToParent"] == "subagent" && thread["creationSource"] == "provider" {
+        thread["readOnly"] = json!(true);
+    }
     if let Some(prs) = thread["pullRequests"].as_array().cloned() {
         let open: Vec<Value> = prs.iter().filter(|pr| pull_request_open(pr)).cloned().collect();
         thread["pullRequestCount"] = json!(prs.len());
@@ -175,7 +178,8 @@ impl FakeT3 {
     fn thread(&self, id: &Value) -> Value {
         let threads = self.threads.lock().unwrap();
         let unlisted = self.unlisted.lock().unwrap();
-        threads.iter().chain(unlisted.iter()).find(|t| t["threadId"] == *id).unwrap_or(&threads[0]).clone()
+        let settled = self.settled.lock().unwrap();
+        threads.iter().chain(unlisted.iter()).chain(settled.iter()).find(|t| t["threadId"] == *id).unwrap_or(&threads[0]).clone()
     }
 
     /// Whether a launch's project is listed with a folder that has no Git repository.
@@ -304,6 +308,9 @@ impl T3 for FakeT3 {
                 json!({ "threadId": "new1" })
             }
             // T3 answers a send with the message it made, among other things.
+            "t3_thread_send" if as_t3_lists(self.thread(&args["threadId"]))["readOnly"] == true => {
+                return Err(T3Error::Other("Nothing was sent: this subagent is read-only.".into()));
+            }
             "t3_thread_send" => json!({ "threadId": args["threadId"], "messageId": format!("message:{}", str_of(&args["message"])), "delivery": "started" }),
             "t3_thread_send_attachments" => json!({ "threadId": args["threadId"], "messageId": format!("attachment:{}", str_of(&args["message"])), "status": "started" }),
             "orchestrator_capabilities" => self.capabilities.lock().unwrap().clone(),
@@ -357,6 +364,15 @@ impl T3 for FakeT3 {
             }
             "t3_thread_list" => {
                 let mut threads = if args["settled"] == true { self.settled.lock().unwrap().clone() } else { self.threads.lock().unwrap().clone() };
+                if args["settled"].is_null() {
+                    threads.extend(self.settled.lock().unwrap().iter().cloned());
+                }
+                if args["projectId"].is_string() {
+                    threads.retain(|t| t["projectId"] == args["projectId"]);
+                }
+                if args["includeSubagents"] == false && args["environmentId"].is_null() {
+                    threads.retain(|t| t["relationshipToParent"] != "subagent");
+                }
                 if let Some(statuses) = args["statuses"].as_array() {
                     threads.retain(|t| statuses.contains(&t["status"]));
                 }
@@ -414,7 +430,7 @@ impl T3 for FakeT3 {
                     let start = all.len().saturating_sub(limit);
                     let page = &all[start..];
                     let mut result = json!({
-                        "thread": self.thread(&args["threadId"]),
+                        "thread": as_t3_lists(self.thread(&args["threadId"])),
                         "items": page,
                         "hasMore": false,
                     });
@@ -4511,6 +4527,40 @@ fn a_picture_whose_file_is_gone_is_forgotten_at_start() {
 }
 
 const TASK_LINK: &str = "<t3-thread://v2/local/thread:delegated-task:command%3Amcp%3Ax%3Adelegate-task%3Ar1>";
+
+#[test]
+fn agents_opens_direct_children_on_the_threads_machine_even_past_the_first_page() {
+    let mut rig = Rig::new(40_000_000);
+    rig.t3.threads.lock().unwrap().extend([
+        json!({ "threadId": "fork", "projectId": "p1", "parentThreadId": "t1", "relationshipToParent": "fork" }),
+        json!({ "threadId": "nested", "projectId": "p1", "parentThreadId": "kid", "relationshipToParent": "subagent", "title": "Check", "status": "running" }),
+    ]);
+    rig.t3.threads.lock().unwrap().extend((0..100).map(|i| json!({ "threadId": format!("other{i}"), "projectId": "p1", "relationshipToParent": "subagent", "parentThreadId": "other" })));
+    rig.t3.settled.lock().unwrap().push(json!({
+        "threadId": "kid", "projectId": "p1", "parentThreadId": "t1", "relationshipToParent": "subagent",
+        "creationSource": "provider", "title": "Review", "status": "completed", "settled": true
+    }));
+    rig.t3.messages.lock().unwrap().insert("kid".into(), conversation(&["Review it", "Looks good"]));
+    let mut command = |s, t, id| {
+        rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [{ "s": s, "t": t, "e": "mac", "id": id }] }));
+        rig.bridge.tick();
+        rig.bridge.snapshot()
+    };
+    let parent = command(1, "open", "t1");
+    assert_eq!(parent["view"]["agents"], true);
+    assert!(parent["threads"].as_array().unwrap().iter().all(|t| t["id"] != "kid"));
+    assert_eq!(command(2, "agents", "t1")["out"][0]["children"], json!([{ "id": "kid", "t": "Review", "s": "completed", "ro": true }]));
+    let child = command(3, "open", "kid");
+    assert_eq!(child["view"]["parent"], "t1");
+    assert_eq!(child["view"]["ro"], true);
+    assert_eq!(child["view"]["items"][1]["x"], "Looks good");
+    let family = command(4, "agents", "kid");
+    assert_eq!(family["out"][1]["parent"]["t"], "Fix tests");
+    assert_eq!(family["out"][1]["children"], json!([{ "id": "nested", "t": "Check", "s": "running" }]));
+    let pages: Vec<_> = rig.t3.calls_to("t3_thread_list").into_iter().filter(|a| a["projectId"] == "p1").collect();
+    assert_eq!(pages.len(), 4);
+    assert!(pages.iter().all(|a| a["environmentId"] == "mac" && a["includeSubagents"] == true));
+}
 
 /// A rig with thread t1 open: you asked (0), it delegated a review (1, `status`, with
 /// `result`), and said where it runs (2), linking the task and the thread itself.

@@ -223,6 +223,11 @@ UI.Companion = (IsMacClient and IsMacClient()) and {
     updateHint = " (right-click T3 WoW in the system tray: Check for updates)",
 }
 local function blockedReason(kind)
+    local view = inbox and inbox.view
+    local target = isSelectedView(view) and view or selected
+    if target and target.ro and (kind == "send" or kind == "answer" or kind == "script" or kind == "paste" or kind == "model") then
+        return "Read-only subagent. Message its parent thread."
+    end
     local trust = inbox and inbox.trust
     -- The companion follows only signed commands for anything that changes T3 (inbox.uns:
     -- this game's aren't, so it loaded no key, or an old one).
@@ -496,7 +501,9 @@ do
             r:SetPoint("TOPLEFT", child, "TOPLEFT", 0, -(index - 1) * ROW_HEIGHT)
             r:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -(index - 1) * ROW_HEIGHT)
             r:Show()
-            width = math.max(width, (r:GetFontString():GetStringWidth() or 0) + 36)
+            -- A list filled in after opening must grow past the width of its loading row.
+            local label = r:GetFontString()
+            width = math.max(width, (label.GetUnboundedStringWidth and label:GetUnboundedStringWidth() or label:GetStringWidth() or 0) + 36)
         end
         for index = #entries + 1, #rows do rows[index]:Hide() end
         local scrolls = #entries > ROWS
@@ -512,6 +519,8 @@ do
         list:ClearAllPoints()
         if dd.menu.above then
             list:SetPoint("BOTTOMLEFT", dd, "TOPLEFT", 0, 2)
+        elseif dd.menu.alignRight then
+            list:SetPoint("TOPRIGHT", dd, "BOTTOMRIGHT", 0, -2)
         else
             list:SetPoint("TOPLEFT", dd, "BOTTOMLEFT", 0, -2)
         end
@@ -528,6 +537,10 @@ do
     -- Closes the list if it was opened from anchor.
     function UI.CloseMenu(anchor)
         if owner == anchor then list:Hide() end
+    end
+
+    function UI.RefreshMenu(anchor)
+        if owner == anchor then open(anchor) end
     end
 
     function dropdown(parent, name, width, menu)
@@ -3093,10 +3106,69 @@ do
     end)
     menu:HookScript("OnLeave", function() Skin.Tooltip:Hide() end)
 
-    function UI.RenderScripts()
+    -- Ask for the family only on opening the menu. A project can take several pages
+    -- to read, and the player may have left the menu or the thread in the meantime.
+    local request, source, family
+    local agents = dropdown(right, "T3WoWAgentsMenu", 92, {
+        alignRight = true,
+        entries = function()
+            local rows = {}
+            local function add(thread, prefix)
+                local title = thread.t ~= "" and thread.t or "Untitled"
+                local label = prefix .. title .. "  " .. statusText(thread.s)
+                rows[#rows + 1] = { text = label .. (thread.ro and " · Read-only" or ""), value = thread }
+            end
+            if family and family.parent then
+                add(family.parent, "Parent · ")
+            elseif inbox.view.parent then
+                rows[1] = { text = "Parent thread", value = { id = inbox.view.parent, ro = true } }
+            end
+            if not family then
+                rows[#rows + 1] = { text = "Loading subagents…", note = true }
+            elseif not family.ok then
+                rows[#rows + 1] = { text = family.x or "Couldn't load subagents", note = true }
+            elseif #family.children == 0 then
+                rows[#rows + 1] = { text = "No subagents", note = true }
+            else
+                rows[#rows + 1] = { text = "Subagents", note = true }
+                for _, child in ipairs(family.children) do add(child, "") end
+            end
+            return rows
+        end,
+        isSelected = function() return false end,
+        pick = function(thread)
+            if selected == source then UI.OpenThread(thread.id, source.env, thread.ro) end
+        end,
+    })
+    agents:SetHeight(22)
+    agents.label:SetFontObject(Skin.fonts.muted)
+    agents:SetLabel("Agents")
+    agents:Hide()
+    agents:SetScript("OnClick", function()
+        source, family = selected, nil
+        request = ns.Link.Send({ t = "agents", e = source.env, id = source.id })
+        UI.OpenMenu(agents, agents.menu)
+    end)
+
+    function UI.TakeAgents(outcome)
+        if request and request == outcome.s and source == selected and isSelectedView(inbox.view) then
+            request, family = nil, outcome
+            UI.RefreshMenu(agents)
+        end
+    end
+
+    function UI.RenderHeaderMenus()
         local inset = (unavailable() or #openScripts() > 0) and WIDTH_SCRIPTS + 8 or 0
         menu:SetShown(inset > 0)
         menu:SetEnabled(not blockedReason("script"))
+        if source ~= selected then UI.CloseMenu(agents) end
+        local view = inbox and inbox.view
+        local show = isSelectedView(view) and view.agents
+        agents:SetShown(not not show)
+        if show then
+            agents:SetPoint("TOPRIGHT", right, "TOPRIGHT", -18 - inset, -8)
+            inset = inset + 100
+        end
         viewTitle:SetPoint("RIGHT", right, "RIGHT", -18 - inset, 0)
         PullRequests.titleInset = inset
     end
@@ -3804,7 +3876,7 @@ function renderView()
     Handoff.Release()
     hideAsk()
     earlier:Hide()
-    UI.RenderScripts()
+    UI.RenderHeaderMenus()
     if selected and selected.new then
         messageScroll:Hide()
         newPanel:Show()
@@ -3838,6 +3910,9 @@ function renderView()
     local status = (listed and listed.s) or (view and view.s)
     local e = envById(selected.env)
     local meta = format("%s · %s", e and e.name or "?", age(listed and (listed.la or listed.at)))
+    if view and view.parent then
+        meta = format("%s · %s · %s", view.ro and "Read-only subagent" or "Subagent", statusText(status), e and e.name or "?")
+    end
     -- The branch its checkout is on, last so a long one is what gets cut short. Only the
     -- open thread's read carries it (T3's list doesn't), so the list rows go without.
     if view and view.br and view.br ~= "" then
@@ -5450,13 +5525,13 @@ local selectThread -- defined with the API below
 -- On UI, not a local of its own: the file has all of Lua's 200 locals in one chunk.
 UI.History = { list = {}, at = 0 }
 
-function UI.History.Visit(envId, threadId)
+function UI.History.Visit(envId, threadId, ro)
     UI.History.pending = nil -- a thread opened any other way wins over presses still waiting
     local here = UI.History.list[UI.History.at]
     if here and here.env == envId and here.id == threadId then return end
     for i = #UI.History.list, UI.History.at + 1, -1 do UI.History.list[i] = nil end
     UI.History.at = UI.History.at + 1
-    UI.History.list[UI.History.at] = { env = envId, id = threadId }
+    UI.History.list[UI.History.at] = { env = envId, id = threadId, ro = ro }
 end
 
 -- Quick presses add up: only the thread they end on is opened, once they stop, so the
@@ -5477,12 +5552,12 @@ function UI.History.Land()
     UI.History.at, UI.History.pending = pending.to, nil
     local stop = UI.History.list[pending.to]
     if selected and not selected.new and selected.env == stop.env and selected.id == stop.id then return end
-    selectThread(stop.env, stop.id) -- its Visit finds this is already the current stop
+    selectThread(stop.env, stop.id, stop.ro) -- its Visit finds this is already the current stop
 end
 
-function UI.OpenThread(threadId, envId)
+function UI.OpenThread(threadId, envId, ro)
     frame:Show()
-    selectThread(envId or "", threadId)
+    selectThread(envId or "", threadId, ro)
 end
 
 -- ---------------------------------------------------------------- notifications
@@ -6145,6 +6220,7 @@ local function takeOutcomes(data)
     -- Only this session's outcomes: an earlier session's reuse command numbers.
     local outcomes = ns.Link.IsCurrent(data) and type(data.out) == "table" and data.out or {}
     for _, o in ipairs(outcomes) do
+        if type(o) == "table" then UI.TakeAgents(o) end
         if type(o) == "table" and stopping and o.s == stopping.s then
             if o.ok and o.st == "stopping" then
                 stopping.taken = true
@@ -6264,11 +6340,11 @@ end
 
 function UI.IsShown() return frame:IsShown() end
 
-function selectThread(envId, threadId)
-    selected = { env = envId, id = threadId }
+function selectThread(envId, threadId, ro)
+    selected = { env = envId, id = threadId, ro = ro }
     UI.Quote.Clear()
     UI.Copy.Reset()
-    UI.History.Visit(envId, threadId)
+    UI.History.Visit(envId, threadId, ro)
     scrollToEnd = true
     copyBox:Hide()
     -- As in T3 Code, opening a thread dismisses its notifications, as clicking one does.
