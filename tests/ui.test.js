@@ -3319,6 +3319,23 @@ return "ok"
 `);
 });
 
+test("New Thread shows Persistent for Astra and sends the original effort value", () => {
+  run(SELECTOR_HELPERS + `
+local models = { { e = 1, id = "codex", t = "Codex", m = {
+  { id = "gpt-6.3-astra", t = "GPT-6.3 Astra", o = "reasoningEffort", ef = { "high", "persistent" } },
+} } }
+inboxWith(SEL_ENVS, { sel = true, models = models })
+click("New Thread")
+pick("T3WoWModelMenu", "GPT-6.3 Astra")
+pick("T3WoWEffortMenu", "Persistent")
+assert(shown("T3WoWEffortMenu") == "Persistent", shown("T3WoWEffortMenu"))
+typeText("keep going")
+click("Start")
+assert(sent().md == "gpt-6.3-astra" and sent().ef == "persistent")
+return "ok"
+`);
+});
+
 test("an effort another model doesn't have goes, and another machine starts over with its own models", () => {
   run(SELECTOR_HELPERS + `
 inboxWith(SEL_ENVS, { sel = true, models = CATALOG })

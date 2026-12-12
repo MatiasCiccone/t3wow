@@ -628,7 +628,8 @@ fn runs_at_least(version: &str, since: [u64; 3]) -> bool {
 
 /// What the game calls the models it knows. T3 labels only some of them (GPT-6.1 Terra has a
 /// label, gpt-6.1-sol doesn't), which reads unevenly side by side.
-const MODEL_NAMES: [(&str, &str); 10] = [
+const MODEL_NAMES: [(&str, &str); 11] = [
+    ("gpt-6.3-astra", "GPT-6.3 Astra"),
     ("gpt-6.1-sol", "GPT-6.1 Sol"),
     ("gpt-6.1-terra", "GPT-6.1 Terra"),
     ("gpt-6-sol", "GPT-6 Sol"),

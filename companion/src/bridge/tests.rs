@@ -5039,6 +5039,9 @@ fn capabilities() -> Value {
         "runtimeMode": "full-access",
         "providers": [
             { "providerInstanceId": "codex", "displayName": "Codex", "constraints": [], "models": [
+                { "id": "gpt-6.3-astra", "options": [
+                    { "id": "reasoningEffort", "values": ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"] },
+                ] },
                 { "id": "gpt-luna", "options": [
                     { "id": "reasoningEffort", "values": ["low", "medium"], "default": "medium" },
                     { "id": "serviceTier", "values": ["default", "priority"], "default": "default" },
@@ -5107,8 +5110,12 @@ fn the_game_hears_what_each_machine_offers_and_a_new_threads_default_permissions
     assert_eq!(claude["m"][0], json!({ "id": "claude-opus", "t": "Claude Opus", "o": "effort", "ef": ["low", "high"] }));
     assert!(claude["rm"].is_null(), "a provider with no list takes every mode");
     let codex = models.iter().find(|p| p["id"] == "codex" && p["e"] == 1).unwrap();
-    assert_eq!(codex["m"][0]["t"], "gpt-luna", "a model with no label goes by its id");
-    assert_eq!(codex["m"][0]["o"], "reasoningEffort");
+    assert_eq!(codex["m"][0], json!({
+        "id": "gpt-6.3-astra", "t": "GPT-6.3 Astra", "o": "reasoningEffort",
+        "ef": ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+    }));
+    assert_eq!(codex["m"][1]["t"], "gpt-luna", "a model with no label goes by its id");
+    assert_eq!(codex["m"][1]["o"], "reasoningEffort");
     let picky = models.iter().find(|p| p["id"] == "picky" && p["e"] == 1).unwrap();
     assert_eq!(picky["rm"], json!(["approval-required"]));
     assert!(picky["m"][0]["ef"].is_null(), "no efforts to list");
