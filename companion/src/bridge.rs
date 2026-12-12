@@ -1816,15 +1816,21 @@ const CHANGED_FILES_SHOWN: usize = 6;
 /// How much of a checkpoint's file list is read (about 400 files).
 const CHANGES_CHARS: usize = 50_000;
 
-/// A checkpoint item's files, from its text: T3's pretty-printed JSON list. Text cut short
-/// keeps the files it holds whole.
+/// A checkpoint's JSON list of files. Keep each complete file if T3 cut the list short.
 fn changed_files(text: &str, truncated: bool) -> Vec<(String, u64, u64)> {
-    let whole = match (truncated, text.rfind("\n  }")) {
-        (false, _) => text.to_string(),
-        (true, Some(end)) => format!("{}\n]", &text[..end + 4]),
-        (true, None) => return Vec::new(),
+    let files = if truncated {
+        let mut files = Vec::new();
+        let mut rest = text.trim_start().strip_prefix('[');
+        while let Some(tail) = rest {
+            let mut values = serde_json::Deserializer::from_str(tail).into_iter::<Value>();
+            let Some(Ok(file)) = values.next() else { break };
+            files.push(file);
+            rest = tail[values.byte_offset()..].trim_start().strip_prefix(',');
+        }
+        files
+    } else {
+        serde_json::from_str(text).unwrap_or_default()
     };
-    let files: Vec<Value> = serde_json::from_str(&whole).unwrap_or_default();
     files
         .iter()
         .filter_map(|file| {
@@ -5102,7 +5108,8 @@ impl Bridge {
             if item["type"] == "checkpoint" {
                 let item_id = str_of(&item["itemId"]);
                 let text = str_of(&item["text"]).trim();
-                if !item_id.is_empty() && text.starts_with("[\n") && !cache.changes.iter().any(|c| c.item_id == item_id) {
+                let has_files = text.strip_prefix('[').is_some_and(|list| list.trim_start().starts_with('{'));
+                if !item_id.is_empty() && has_files && !cache.changes.iter().any(|c| c.item_id == item_id) {
                     let cut = item["textTruncated"] == true;
                     cache.changes.push(FoundChanges { position, item_id: item_id.to_string(), files: changed_files(text, cut), cut, full: !cut });
                 }

@@ -5867,12 +5867,12 @@ fn a_turn_whose_last_message_is_only_an_embedded_file_folds_what_came_before_it(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A checkpoint item as T3's read gives it: the turn's files as pretty-printed JSON.
+/// A checkpoint item as T3 0.1.16's read gives it: the turn's files as compact JSON.
 fn checkpoint(position: u64, files: &[(&str, u64, u64)]) -> Value {
     let list: Vec<Value> = files.iter().map(|(path, a, d)| json!({ "path": path, "kind": "modified", "additions": a, "deletions": d })).collect();
     json!({
         "position": position, "itemId": format!("checkpoint{position}"), "type": "checkpoint", "status": "completed", "title": null,
-        "text": serde_json::to_string_pretty(&list).unwrap(), "updatedAt": "2026-11-06T10:02:47Z", "runId": "r1",
+        "text": serde_json::to_string(&list).unwrap(), "updatedAt": "2026-11-06T10:02:47Z", "runId": "r1",
     })
 }
 
@@ -6026,15 +6026,13 @@ fn a_big_diff_lists_a_few_files_and_counts_the_rest_and_a_turn_with_none_shows_n
 
 #[test]
 fn a_file_list_too_long_to_read_whole_says_there_are_more_and_gives_no_totals() {
-    let files: Vec<(String, u64, u64)> = (0..2).map(|i| (format!("f{i}.rs"), 4, 1)).collect();
-    let refs: Vec<(&str, u64, u64)> = files.iter().map(|(p, a, d)| (p.as_str(), *a, *d)).collect();
-    let item = checkpoint(1, &refs);
+    let item = checkpoint(1, &[("f0.rs", 4, 1), ("src/{id}/f1.rs", 4, 1)]);
     let text = str_of(&item["text"]);
-    // Cut inside the second file, as T3 cuts at maxCharsPerItem: the first one stays.
+    // Cut inside the second path. Its closing brace doesn't end a file object.
     let cut = &text[..text.find("f1.rs").unwrap()];
     assert_eq!(changed_files(cut, true), vec![("f0.rs".to_string(), 4, 1)]);
-    assert_eq!(changed_files(text, false).len(), 2);
-    assert!(changed_files("[\n  {\n    \"pa", true).is_empty());
+    assert_eq!(changed_files(text.strip_suffix(']').unwrap(), true), changed_files(text, false));
+    assert!(changed_files(&text[..text.find("f0.rs").unwrap()], true).is_empty());
     let shown = FoundChanges { position: 1, item_id: "c".into(), files: changed_files(cut, true), cut: true, full: true }.shown();
     assert_eq!(shown["x"], "1+ changed files\nf0.rs  +4 -1");
     assert_eq!(shown["cf"]["cut"], 1);
