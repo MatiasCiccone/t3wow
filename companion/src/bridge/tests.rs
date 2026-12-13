@@ -5328,14 +5328,14 @@ fn a_model_named_in_a_message_reads_as_its_name_when_the_machine_has_it() {
     *rig.t3.capabilities.lock().unwrap() = capabilities();
     let said = "Asking model:claudeAgent/claude-opus, not model:claudeAgent/gone or model:nobody/x.\n\n\
                 | Who | Why |\n|---|---|\n| model:codex/gpt-luna | `model:codex/gpt-luna` |";
-    rig.t3.messages.lock().unwrap().insert("t1".into(), conversation(&["delegate to model:codex/gpt-luna", said]));
+    rig.t3.messages.lock().unwrap().insert("t1".into(), conversation(&["delegate to (model:codex/gpt-luna)(fast)", said]));
     rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [{ "s": 1, "t": "ui", "o": true }, { "s": 2, "t": "open", "id": "t1" }] }));
     rig.bridge.tick();
     rig.advance(61_000);
     rig.bridge.tick();
     let items = view_items(&rig);
-    assert_eq!(items[0]["x"], "delegate to gpt-luna");
-    assert_eq!(items[0]["cx"], "delegate to model:codex/gpt-luna", "copying keeps T3's text");
+    assert_eq!(items[0]["x"], "delegate to (gpt-luna)(fast)");
+    assert_eq!(items[0]["cx"], "delegate to (model:codex/gpt-luna)(fast)", "copying keeps T3's text");
     let x = str_of(&items[1]["x"]);
     assert!(x.starts_with("Asking Claude Opus, not model:claudeAgent/gone or model:nobody/x."), "{x}");
     assert!(str_of(&items[1]["cx"]).starts_with("Asking model:claudeAgent/claude-opus, not"), "{}", items[1]["cx"]);

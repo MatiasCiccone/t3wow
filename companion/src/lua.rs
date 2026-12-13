@@ -485,12 +485,7 @@ fn mark_models(text: &str) -> String {
             continue;
         }
         let slug_from = instance + 1;
-        let slug_len: usize = after[slug_from..]
-            .chars()
-            .take_while(|&c| !c.is_whitespace() && !c.is_control() && !",\"'".contains(c))
-            .map(char::len_utf8)
-            .sum();
-        let slug = trim_model_slug(&after[slug_from..slug_from + slug_len]);
+        let slug = model_slug(&after[slug_from..]);
         if slug.is_empty() {
             continue;
         }
@@ -505,23 +500,21 @@ fn mark_models(text: &str) -> String {
     out
 }
 
-/// A model slug without what ends the sentence around it: `.;:!?`, or a `)` or `]` it
-/// doesn't open itself (`foo(bar)` keeps its own).
-fn trim_model_slug(slug: &str) -> &str {
-    let mut trimmed = slug;
-    while let Some(last) = trimmed.chars().next_back() {
-        let opening = match last {
-            ')' => Some('('),
-            ']' => Some('['),
-            _ => None,
-        };
-        let unbalanced = opening.is_some_and(|o| trimmed.matches(o).count() < trimmed.matches(last).count());
-        if !".;:!?".contains(last) && !unbalanced {
-            break;
+/// Keep balanced brackets in the slug and stop at the first closing bracket outside it.
+fn model_slug(text: &str) -> &str {
+    let mut closing = Vec::new();
+    let mut len = 0;
+    for c in text.chars() {
+        match c {
+            '(' => closing.push(')'),
+            '[' => closing.push(']'),
+            ')' | ']' if closing.pop() != Some(c) => break,
+            _ if c.is_whitespace() || c.is_control() || ",\"'".contains(c) => break,
+            _ => {}
         }
-        trimmed = &trimmed[..trimmed.len() - last.len_utf8()];
+        len += c.len_utf8();
     }
-    trimmed
+    text[..len].trim_end_matches(['.', ';', ':', '!', '?'])
 }
 
 /// Text with each marked model reference (see MODEL_MARK) put as `name` says for its
@@ -852,6 +845,7 @@ mod tests {
         assert_eq!(wow_text("use model:claudeAgent/claude-opus-5-5.", 6000), format!("use {opus}."));
         assert_eq!(wow_text("(model:claudeAgent/claude-opus-5-5)", 6000), format!("({opus})"));
         assert_eq!(wow_text("model:x/GPT-6.1-Sol[1m], then", 6000), format!("{}, then", m("model:x/GPT-6.1-Sol[1m]")));
+        assert_eq!(wow_text("[model:x/GPT-6.1-Sol[1m]][1]", 6000), format!("[{}][1]", m("model:x/GPT-6.1-Sol[1m]")));
         assert_eq!(wow_text("\"model:opencode/anthropic/opus\"", 6000), format!("\"{}\"", m("model:opencode/anthropic/opus")));
         // Only after a space, comma, bracket or quote; an instance starts with a letter.
         assert_eq!(wow_text("mymodel:a/b and model:1a/b and model:a/", 6000), "mymodel:a/b and model:1a/b and model:a/");
