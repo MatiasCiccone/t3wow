@@ -4179,6 +4179,55 @@ return "ok"
 `);
 });
 
+test("@ folds accents and apostrophes but picks and sends the machine's original name", () => {
+  run(PICKER_HELPERS + `
+ENVS[2].name = "Ada’s Café Mac"
+openThread(1)
+for _, query in ipairs({ "ada's", "CAFE", "café", "café" }) do
+  write("请看，@" .. query)
+  assert(T3WoWPicker.shown and listed() == "@Ada’s Café Mac", query)
+end
+press("OnTabPressed")
+assert(typed() == "请看，@Ada’s Café Mac ", typed())
+press("OnEnterPressed")
+assert(sent().m == "请看，[Ada’s Café Mac](t3-context://v1/environment/environment_mac)", sent().m)
+write("mail@ada")
+assert(not T3WoWPicker.shown)
+return "ok"
+`);
+});
+
+test("skill searches match composed and decomposed accents after punctuation", () => {
+  run(PICKER_HELPERS + `
+table.insert(PICKS[1].c, { n = "notes", label = "Café", d = "Résumé", short = "한글", s = true })
+openThread(1)
+for _, text in ipairs({ "请用，$CAFÉ", "استخدم،€résumé", "/café", "　$한글", "$nts" }) do
+  write(text)
+  assert(T3WoWPicker.shown and listed() == "$notes", text)
+end
+write("$cafe")
+assert(not T3WoWPicker.shown, "skills keep accents")
+write("请用，$rev，$ca")
+press("OnTabPressed")
+assert(typed() == "请用，$rev，$notes ", typed())
+return "ok"
+`);
+});
+
+test("prices leave the picker closed even when they occur in skill names or descriptions", () => {
+  run(PICKER_HELPERS + `
+table.insert(PICKS[1].c, { n = "5k-run", d = "5.99 10-20 40mn 1.2bn 5+tax 20/month 3/1M 10–$20 5k… 8/user/month", s = true })
+openThread(1)
+for _, price in ipairs({ "$5", "$5k", "€5.99", "$10-", "$10-20", "$40mn", "£1.2bn", "$5+tax", "$20/", "$20/month", "$3/1M", "$10–$20", "$5k…", "$8/user/month" }) do
+  write("cost " .. price)
+  assert(not T3WoWPicker.shown, price)
+end
+write("cost $5k-r")
+assert(T3WoWPicker.shown and listed() == "$5k-run", listed())
+return "ok"
+`);
+});
+
 test("@ names another machine in the box and sends T3's reference to it", () => {
   run(PICKER_HELPERS + `
 openThread(1)
@@ -4220,6 +4269,8 @@ write("/cl")
 assert(listed() == "/clear" and notes():find("fresh session"), "T3's in place of the provider's: " .. notes())
 write("see /cl")
 assert(not T3WoWPicker.shown, "only at the start, as T3 offers it")
+write("see　/cl")
+assert(not T3WoWPicker.shown, "a full-width space does not start a new message")
 write("/cl")
 press("OnEnterPressed")
 assert(typed() == "" and #queue() == 0, "picking it arms; nothing is sent")

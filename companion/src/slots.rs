@@ -64,6 +64,7 @@ pub const ADDON_FILES: &[(&str, &[u8])] = &[
     ("Codec.lua", include_bytes!("../../addon/T3WoW/Codec.lua")),
     ("Key.xml", include_bytes!("../../addon/T3WoW/Key.xml")),
     ("Theme.lua", include_bytes!("../../addon/T3WoW/Theme.lua")),
+    ("PickerText.lua", include_bytes!("../../addon/T3WoW/PickerText.lua")),
     ("UI.lua", include_bytes!("../../addon/T3WoW/UI.lua")),
     ("Link.lua", include_bytes!("../../addon/T3WoW/Link.lua")),
     ("T3WoW.lua", include_bytes!("../../addon/T3WoW/T3WoW.lua")),

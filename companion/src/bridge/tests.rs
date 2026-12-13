@@ -5823,11 +5823,12 @@ fn a_composer_list_keeps_what_can_be_typed_and_says_how_each_runs() {
             { "name": "review", "description": "Skill text", "enabled": true },
             { "name": "imagegen", "description": "Make one" },
             { "name": "off", "enabled": false },
+            { "name": "agent-only", "userInvocable": false },
         ],
     });
     assert_eq!(compact_picks(&cache), vec![
         json!({ "n": "compact", "d": "Summarize it || all", "c": true }),
-        json!({ "n": "review", "d": "Review", "c": true, "s": true }),
+        json!({ "n": "review", "d": "Review", "c": true, "s": true, "desc": "Skill text" }),
         json!({ "n": "imagegen", "d": "Make one", "s": true }),
     ]);
 }
@@ -5836,19 +5837,28 @@ fn a_composer_list_keeps_what_can_be_typed_and_says_how_each_runs() {
 fn only_this_pcs_t3_lists_its_composers_and_a_bad_read_keeps_the_last() {
     let dir = std::env::temp_dir().join(format!("t3wow-picks-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("claudeAgent.json"), json!({ "slashCommands": [{ "name": "compact", "description": "Short" }] }).to_string()).unwrap();
+    let cache = json!({
+        "slashCommands": [{ "name": "compact", "description": "Short" }],
+        "skills": [{ "name": "notes", "displayName": "Café", "description": "Re\u{301}sume\u{301}" }],
+    });
+    std::fs::write(dir.join("claudeAgent.json"), cache.to_string()).unwrap();
     // Without the folder (T3 on another machine) nothing is listed.
     let remote = rig_with_catalog(42_000_000);
     assert!(remote.bridge.snapshot()["picks"].is_null());
 
     let mut rig = Rig::new(43_000_000);
+    *rig.t3.links.lock().unwrap() = json!([{ "environmentId": "mac", "label": "Ada’s Café Mac", "status": "reachable" }]);
     *rig.t3.capabilities.lock().unwrap() = capabilities();
     rig.bridge.set_provider_caches(Some(dir.clone()));
     rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [{ "s": 1, "t": "ui", "o": true }] }));
     rig.bridge.tick();
     rig.advance(61_000);
     rig.bridge.tick();
-    let expected = json!([{ "pv": "claudeAgent", "e": 1, "c": [{ "n": "compact", "d": "Short", "c": true }] }]);
+    assert_eq!(rig.bridge.snapshot()["envs"][1]["name"], "Ada’s Café Mac");
+    let expected = json!([{ "pv": "claudeAgent", "e": 1, "c": [
+        { "n": "compact", "d": "Short", "c": true },
+        { "n": "notes", "d": "Re\u{301}sume\u{301}", "s": true, "label": "Café" },
+    ] }]);
     assert_eq!(rig.bridge.snapshot()["picks"], expected, "this PC only, though the Mac offers the same provider");
 
     std::fs::write(dir.join("claudeAgent.json"), "{ half written").unwrap();

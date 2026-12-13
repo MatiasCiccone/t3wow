@@ -577,15 +577,17 @@ const PICKS_KEPT: usize = 300;
 
 /// What a provider's composer lists, from T3's cache of it, as the game's picker shows it:
 /// `n` the name, `d` a short description, `c` when `/name` runs it, `s` when `$name` does. A
-/// name T3 couldn't parse back out of a message is left out.
+/// name T3 couldn't parse back out of a message is left out. Keep alternate skill labels
+/// for searching, even when the provider also lists the skill as a command.
 fn compact_picks(cache: &Value) -> Vec<Value> {
     let typable = |name: &str| !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || ":_-".contains(c));
     let listed = |key: &str| {
         let items = cache[key].as_array().map_or(&[][..], Vec::as_slice);
-        items.iter().filter(|item| typable(str_of(&item["name"])) && item["enabled"] != false).cloned().collect::<Vec<Value>>()
+        items.iter().filter(|item| {
+            typable(str_of(&item["name"])) && item["enabled"] != false && item["userInvocable"] != false
+        }).cloned().collect::<Vec<Value>>()
     };
     let (commands, skills) = (listed("slashCommands"), listed("skills"));
-    let is_in = |items: &[Value], name: &str| items.iter().any(|item| str_of(&item["name"]) == name);
     let mut picks: Vec<Value> = Vec::new();
     for item in commands.iter().chain(&skills).take(PICKS_KEPT) {
         let name = str_of(&item["name"]);
@@ -593,11 +595,17 @@ fn compact_picks(cache: &Value) -> Vec<Value> {
             continue;
         }
         let mut pick = json!({ "n": name, "d": plain(str_of(&item["description"]), 60) });
-        if is_in(&commands, name) {
+        if commands.iter().any(|c| c["name"] == name) {
             pick["c"] = json!(true);
         }
-        if is_in(&skills, name) {
+        if let Some(skill) = skills.iter().find(|s| s["name"] == name) {
             pick["s"] = json!(true);
+            for (key, source) in [("label", "displayName"), ("short", "shortDescription"), ("desc", "description")] {
+                let value = plain(str_of(&skill[source]), 60);
+                if !value.is_empty() && value != name && pick["d"] != value {
+                    pick[key] = json!(value);
+                }
+            }
         }
         picks.push(pick);
     }
