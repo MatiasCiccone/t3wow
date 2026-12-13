@@ -1,5 +1,5 @@
 {
-  "t3": "0.1.15",
+  "t3": "0.1.16",
   "tools": {
     "list_thread_pull_requests": {
       "inputs": {
@@ -75,6 +75,17 @@
       },
       "required": []
     },
+    "t3_thread_force_stop": {
+      "inputs": {
+        "environmentId": [],
+        "threadId": [],
+        "runId": []
+      },
+      "required": [
+        "runId",
+        "threadId"
+      ]
+    },
     "t3_thread_interrupt": {
       "inputs": {
         "environmentId": [],
@@ -111,6 +122,7 @@
         "attachments": [],
         "outputSchema": [],
         "clientRequestId": [],
+        "notifyOnCompletion": [],
         "delegatedFrom": [],
         "workflowRun": []
       },

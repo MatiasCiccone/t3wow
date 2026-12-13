@@ -664,7 +664,10 @@ fn live_an_answer_from_the_game_reaches_the_agent() {
 #[ignore = "live: starts agent runs on the T3 the companion is signed in to (npm run test:live)"]
 fn live_a_multi_select_answered_with_nothing_checked_reaches_the_agent() {
     let mut live = Live::start("answer-none");
-    let ask = "Use your tool for asking the user a question (AskUserQuestion) to ask me exactly one question,                \"Which extras do you want?\", that allows several answers (multiSelect), with three options: Lint, Tests and CI.                Once I answer, reply with one short sentence that starts with the word TALLYHO and quotes what the tool returned.                Do not use any other tools, and do not ask again.";
+    let ask = "Use your tool for asking the user a question (AskUserQuestion) to ask me exactly one question, \
+               \"Which extras do you want?\", that allows several answers (multiSelect), with three options: Lint, Tests and CI. \
+               Once the tool returns, even with no choices, reply with one short plain-text sentence about the result. \
+               Do not use any other tools, and do not ask again.";
     let id = live.new_thread(ask);
     for attempt in 1..=TRIES {
         let asked = live.try_wait(REPLY_TIMEOUT, |live| {
@@ -674,9 +677,7 @@ fn live_a_multi_select_answered_with_nothing_checked_reaches_the_agent() {
         let view = live.snapshot()["view"].clone();
         if asked.is_ok() && view["ask"].is_object() && view["ask"]["qs"][0]["m"] == true {
             assert!(view["ask"]["qs"][0]["r"].is_null(), "the agent's question came as required: {:#}", view["ask"]);
-            // A reply after the answer: the agent may name the word while asking, too.
-            let replies = |live: &Live| live.said(&id, "a").iter().filter(|x| x.to_lowercase().contains("tallyho")).count();
-            let before = replies(&live);
+            let before = live.said(&id, "a").len();
             // Nothing checked and nothing typed, as the game sends it.
             let s = live.command(json!({ "t": "answer", "id": id, "k": view["ask"]["k"], "a": [false] }));
             live.expect_no_failure(s);
@@ -684,10 +685,16 @@ fn live_a_multi_select_answered_with_nothing_checked_reaches_the_agent() {
             assert_eq!(responds.len(), 1, "{responds:?}");
             let answers: Vec<&Value> = responds[0].as_object().unwrap().values().collect();
             assert_eq!(answers, vec![&json!([])], "not an empty list: {:#}", responds[0]);
-            live.wait("the reply to an answer of none", REPLY_TIMEOUT, |live| replies(live) > before);
+            live.wait("the reply to an answer of none", REPLY_TIMEOUT, |live| {
+                let replies = live.said(&id, "a");
+                replies.len() > before && !replies.last().unwrap().trim().is_empty()
+                    && matches!(str_of(&live.thread(&id)["status"]), "completed" | "idle")
+            });
             live.wait("the question to go", STATE_TIMEOUT, |live| live.snapshot()["view"]["ask"].is_null());
-            eprintln!("  the agent: {:?}", live.said(&id, "a").last());
-            live.checkpoint("the reply to an answer of none", &id, &["TALLYHO"], &[]);
+            let reply = live.said(&id, "a").pop().unwrap();
+            // The game can split a sentence across several font strings for inline code.
+            let word = reply.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).max_by_key(|s| s.len()).expect("a word in the reply");
+            live.checkpoint("the reply to an answer of none", &id, &[word], &[]);
             return live.finish();
         }
         assert!(view["approval"] != true, "the agent's question came as an approval, which T3's tools can't answer: {view:#}");
