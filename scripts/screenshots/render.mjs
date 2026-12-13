@@ -85,6 +85,7 @@ local ns = {}
 T3WoWDB = { client = "c1", seq = 0, queue = {}, settings = {} }
 ${load("Codec.lua")}
 ${load("Theme.lua")}
+${load("PickerText.lua")}
 ${load("UI.lua")}
 ${load("Link.lua")}
 Link, UI, Skin = ns.Link, ns.UI, ns.Skin

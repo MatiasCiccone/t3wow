@@ -4954,7 +4954,7 @@ do
                     if not seen[c.n] and (mark == "/" or c.s) and not (fresh and c.n == "clear" and not c.s) then
                         seen[c.n] = true
                         local slash = mark == "/" and c.c and (leading or not c.s) and not (fresh and c.n == "clear")
-                        found[#found + 1] = { key = c.n, text = (slash and "/" or "$") .. c.n, note = c.d }
+                        found[#found + 1] = { key = c.n, text = (slash and "/" or "$") .. c.n, note = c.d, pick = c }
                     end
                 end
             end
@@ -4962,24 +4962,178 @@ do
         return found
     end
 
-    -- What's being typed at the end of the text, if it asks for the list.
-    local function parse(text)
-        local token = text:match("(%S*)$")
-        local mark, query = token:sub(1, 1), token:sub(2)
-        -- A / splits the words of a model query (@claude/opus), as in T3.
-        if not query:find(mark == "@" and "^[%w:/_%.%-]*$" or "^[%w:_%.%-]*$") then return nil end
-        if mark == "$" or mark == "@" or mark == "/" then return mark, query, token, text:find("^%s*%S*$") ~= nil end
+    -- WoW's string library works in bytes. Keep the original bytes for insertion and
+    -- use T3's two different spellings only for comparison.
+    local chars = "[^\128-\191][\128-\191]*"
+    local data = ns.PickerText or {} -- a reload before WoW has found the new file
+    local function contains(set, ch)
+        return set and ch and ch ~= "" and set:find(ch, 1, true)
+    end
+    local function boundary(ch)
+        return ch == "" or ch:find("%s") or contains(data.spaces, ch) or contains(data.punctuation, ch)
+    end
+    local function currency(ch)
+        return ch == "$" or contains(data.currency, ch)
     end
 
-    -- Starting with what you typed first, then containing it; alphabetical within each.
-    local function matching(items, query)
-        local q, found = query:lower(), {}
-        for _, item in ipairs(items) do
-            local at = item.key:lower():find(q, 1, true)
-            if at then
-                item.rank = at == 1 and 1 or 2
-                found[#found + 1] = item
+    local lower, compose, fold
+    local function readPairs(letters)
+        local map = {}
+        for a, b in (letters or ""):gmatch("(" .. chars .. ")(" .. chars .. ")") do map[a] = b end
+        return map
+    end
+
+    -- Modern Hangul has 19 initial, 21 vowel and 28 final choices. Build just the
+    -- syllable in the query instead of shipping 11,172 more composition entries.
+    local function hangul(a, b)
+        if #a ~= 3 or #b ~= 3 or b:byte() ~= 225 then return end
+        local function code(c) return (c:byte() - 224) * 4096 + (c:byte(2) - 128) * 64 + c:byte(3) - 128 end
+        local left, right, syllable = code(a), code(b)
+        if left >= 0x1100 and left <= 0x1112 and right >= 0x1161 and right <= 0x1175 then
+            syllable = 0xAC00 + ((left - 0x1100) * 21 + right - 0x1161) * 28
+        elseif left >= 0xAC00 and left <= 0xD7A3 and (left - 0xAC00) % 28 == 0 and right >= 0x11A8 and right <= 0x11C2 then
+            syllable = left + right - 0x11A7
+        else return end
+        return string.char(224 + floor(syllable / 4096), 128 + floor(syllable / 64) % 64, 128 + syllable % 64)
+    end
+
+    local function searchText(text, machine)
+        if not text:find("[\128-\255]") then return text:lower() end
+        if not lower then
+            lower, compose, fold = readPairs(data.lower), {}, readPairs(data.fold)
+            for pair, letter in (data.compose or ""):gmatch("(" .. chars .. chars .. ")(" .. chars .. ")") do
+                compose[pair] = letter
             end
+        end
+        local result = {}
+        for ch in text:gmatch(chars) do
+            local c = lower[ch] or ch:lower()
+            local previous = result[#result]
+            local combined = previous and (compose[previous .. c] or hangul(previous, c))
+            if combined then result[#result] = combined else result[#result + 1] = c end
+        end
+        if machine then
+            for i, c in ipairs(result) do result[i] = fold[c] or c end
+        end
+        return table.concat(result)
+    end
+
+    -- composerTrigger's amounts include ranges, tax and rates, even partway through
+    -- typing one. Keep digit-led skill names ($5k-run) searchable.
+    local function price(query)
+        if not query:find("^%.?%d") then return false end
+        local rest = query:gsub("[\194-\244][\128-\191]*", function(ch)
+            if currency(ch) then return "$" end
+            if ch == "–" then return "-" end
+            if contains("«“‘‹’”»›…", ch) then return '"' end
+        end)
+        local function amount(s)
+            s = s:gsub("^%d[%d,._]*", "")
+            local suffix = s:match("^[kK]") or s:match("^[mMbBtT]n?") or s:match("^[eE]%d+") or ""
+            return s:sub(#suffix + 1)
+        end
+        rest = amount(rest:gsub("^%.", ""))
+        if rest:sub(1, 1) == "-" then
+            rest = rest:gsub("^%-%$?", "")
+            if rest:find("^%d") then rest = amount(rest) end
+        end
+        if rest:sub(1, 1) == "+" then rest = rest:gsub("^%+%a*", "") else rest = rest:gsub("^%%", "") end
+        local at = 1
+        while rest:sub(at, at) == "/" do
+            at = rest:match("^/%d+%.%d+%a*()", at) or rest:match("^/%d*%a*()", at)
+        end
+        return rest:find("^[.,;:!?)*~\"']*$", at) ~= nil
+    end
+
+    -- A full-width or Arabic punctuation mark can start another mention without a
+    -- space. A mark inside a machine name belongs to it until the next mention.
+    local function parse(text)
+        local token = text:sub(text:match("^.*%s()") or 1)
+        local word, previous, machine, skill = 1, ""
+        for at, ch in token:gmatch("()(" .. chars .. ")") do
+            if contains(data.spaces, ch) then
+                word, machine, skill = at + #ch, nil, nil
+            elseif ch == "@" and boundary(previous) then
+                machine = at
+            elseif currency(ch) and boundary(previous) then
+                skill = at
+            elseif contains(data.punctuation, ch) then
+                skill = nil
+            end
+            previous = ch
+        end
+        if token:sub(word, word) == "/" then
+            if not token:find("[/\\]", word + 1) then
+                local leading = true
+                for ch in text:sub(1, #text - #token + word - 1):gmatch(chars) do
+                    if not ch:find("%s") and not contains(data.spaces, ch) then leading = false; break end
+                end
+                return "/", token:sub(word + 1), token:sub(word), leading
+            end
+        elseif skill then
+            local query = token:sub(skill + #token:match(chars, skill))
+            if not price(query) then return "$", query, token:sub(skill) end
+        elseif machine then
+            return "@", token:sub(machine + 1), token:sub(machine)
+        end
+    end
+
+    -- T3's searchRanking scores smaller matches earlier. Only the model picker
+    -- ignores the position of a match and the length of the field.
+    local function fieldScore(field, word, base, fuzzy, model)
+        if field == "" then return nil end
+        if field == word then return base end
+        local penalty = model and 0 or math.min(64, #field - #word)
+        if field:sub(1, #word) == word then return base + 2 + penalty end
+        local at = field:find(word, 1, true)
+        if at then
+            local edge
+            for _, marker in ipairs({ " ", "-", "_", "/" }) do
+                local pos = field:find(marker .. word, 1, true)
+                if pos and (not edge or pos < edge) then edge = pos end
+            end
+            return base + (edge and 4 or 6) + penalty + (model and 0 or (edge or at - 1) * 2)
+        end
+        if not fuzzy or #word < 3 then return nil end
+        -- In order, with gaps: three for each letter skipped between, one for the span.
+        local first, last = nil, 0
+        for ch in word:gmatch(chars) do
+            local pos = field:find(ch, last + 1, true)
+            if not pos then return nil end
+            first, last = first or pos, pos + #ch - 1
+        end
+        return fuzzy + penalty + (model and 0 or (first - 1) * 2) + (last - first + 1 - #word) * 4
+    end
+
+    -- Like providerSkillSearch: search the name and label first, descriptions next,
+    -- then abbreviations of the name or label (gfc for gh-fix-ci).
+    local function skillScore(item, q)
+        local pick = item.pick
+        local best = fieldScore(item.key:lower(), q, 0, pick and pick.s and 100)
+        if not pick or not pick.s then return best end
+        local function score(value, base, fuzzy)
+            if not value then return end
+            local rank = fieldScore(searchText(value), q, base, fuzzy)
+            if rank and (not best or rank < best) then best = rank end
+        end
+        score(pick.label, 1, 110)
+        score(pick.short, 20)
+        score(pick.desc or pick.d, 30)
+        return best
+    end
+
+    local function matching(items, query, mark)
+        local machine = mark == "@"
+        local q, found = searchText(query, machine), {}
+        for _, item in ipairs(items) do
+            if q == "" then
+                item.rank = 0
+            elseif machine then
+                item.rank = searchText(item.key, true):find(q, 1, true)
+            else
+                item.rank = skillScore(item, q)
+            end
+            if item.rank then found[#found + 1] = item end
         end
         table.sort(found, function(a, b)
             if a.rank ~= b.rank then return a.rank < b.rank end
@@ -4987,29 +5141,6 @@ do
         end)
         for index = #found, MAX_ROWS + 1, -1 do found[index] = nil end
         return found
-    end
-
-    -- T3's score for one word against one field (searchRanking's scoreQueryMatch with the
-    -- model picker's bases, position ignored): lower is better, nil for no match.
-    local function fieldScore(field, word, base)
-        if field == "" then return nil end
-        if field == word then return base end
-        if field:sub(1, #word) == word then return base + 2 end
-        for _, marker in ipairs({ " ", "-", "_", "/" }) do
-            if field:find(marker .. word, 1, true) then return base + 4 end
-        end
-        if field:find(word, 1, true) then return base + 6 end
-        if #word < 3 then return nil end
-        -- In order, with gaps: three for each letter skipped between, one for the span.
-        local at, first, previous, gaps = 1, nil, nil, 0
-        for i = 1, #field do
-            if field:sub(i, i) == word:sub(at, at) then
-                first = first or i
-                if previous then gaps = gaps + i - previous - 1 end
-                previous, at = i, at + 1
-                if at > #word then return base + 100 + gaps * 3 + (i - first + 1 - #word) end
-            end
-        end
     end
 
     -- Whether word starts a word of text: at its start, or after something not a letter or digit.
@@ -5067,7 +5198,8 @@ do
                         for _, w in ipairs(list) do
                             local best
                             for index, field in ipairs(fields) do
-                                local s = fieldScore(field, w, (index - 1) * 10)
+                                local base = (index - 1) * 10
+                                local s = fieldScore(field, w, base, base + 100, true)
                                 if s and (not best or s < best) then best = s end
                             end
                             score = score + best
@@ -5164,7 +5296,7 @@ do
         local away = input:GetCursorPosition() < (strlenutf8 or string.len)(text) - 1
         if not userInput or not selected or pendingAsk() or away then return Picker.Close() end
         local mark, query, token, leading = parse(text)
-        local found = mark and matching(candidates(mark, leading), query) or {}
+        local found = mark and matching(candidates(mark, leading), query, mark) or {}
         if mark == "@" then
             -- Machines first, then models, as in T3.
             for _, m in ipairs(models(query)) do
@@ -5232,10 +5364,11 @@ do
             while true do
                 local first, last = text:find(token, from, true)
                 if not first then break end
-                local before, after = text:sub(first - 1, first - 1), text:sub(last + 1, last + 1)
-                local ends = after == "" or after:find("%s")
+                local before = text:sub(math.max(1, first - 4), first - 1):match(chars .. "$") or ""
+                local after = text:match(chars, last + 1) or ""
+                local ends = boundary(after)
                     or (tag.punctuated and (after:find("[,;:!?%)]") or (after == "." and text:sub(last + 2, last + 2):find("^%s?$"))))
-                if (before == "" or before:find("%s")) and ends then
+                if boundary(before) and ends then
                     text = text:sub(1, first - 1) .. reference .. text:sub(last + 1)
                     from = first + #reference
                 else

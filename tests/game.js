@@ -228,6 +228,7 @@ ${key ? `ns.key = "${key}"` : ""}
 ${ui ? "" : STUB_UI}
 ${load("Codec.lua")}
 ${ui && theme ? load("Theme.lua") : ""}
+${ui && theme ? load("PickerText.lua") : ""}
 ${ui ? load("UI.lua") : ""}
 ${load("Link.lua")}
 T3WoWDB = ${db}

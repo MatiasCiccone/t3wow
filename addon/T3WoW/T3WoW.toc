@@ -8,6 +8,7 @@
 Codec.lua
 Key.xml
 Theme.lua
+PickerText.lua
 UI.lua
 Link.lua
 T3WoW.lua
