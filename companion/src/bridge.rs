@@ -4751,8 +4751,8 @@ impl Bridge {
             // A thread new since the last list that already waits on you (an agent that
             // asked straight away) notifies too; on the first list everything is old news.
             None => needs_you(&status) && self.listed_envs.contains(env),
-            // Still waiting on you, perhaps on something else (a question after a sign-in).
-            Some(before) if before == status || (needs_you(before) && needs_you(&status)) => new_request,
+            // A question and a user action were both "waiting" before T3 0.1.17 told them apart.
+            Some(before) if before == status || [before, status.as_str()].iter().all(|s| *s == "waiting" || *s == ACTION) => new_request,
             // Stopped working: finished, failed, stopped, or now waits on you. A run that
             // ended watching its pull request isn't done yet: it notifies when that ends.
             Some(before) if active(before) => !active(&status),
