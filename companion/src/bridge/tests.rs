@@ -1525,7 +1525,7 @@ fn only_a_background_wait_that_needs_the_user_says_needs_you_and_notifies() {
     rig.bridge.tick();
 
     let t3 = rig.t3.clone();
-    let mut check = |minute, status: &str, alerts| {
+    let mut check = |minute, status: &str, alerts: (usize, usize)| {
         rig.t3.set("waiting", &format!("2026-11-06T10:{minute:02}:00Z"));
         rig.advance(15_000);
         rig.bridge.tick();
@@ -1533,26 +1533,28 @@ fn only_a_background_wait_that_needs_the_user_says_needs_you_and_notifies() {
         assert_eq!(snapshot["threads"][0]["s"], status);
         assert_eq!(snapshot["view"]["s"], status);
         assert!(snapshot["view"]["approval"].is_null() && snapshot["view"]["card"].is_null());
-        assert_eq!(rig.bridge.events.iter().filter(|e| e["e"] == "local" && e["s"] == "action").count(), alerts);
+        let count = |s: &str| rig.bridge.events.iter().filter(|e| e["e"] == "local" && e["s"] == s).count();
+        assert_eq!((count("action"), count("waiting")), alerts);
     };
     t3.background_wait("build", false);
-    check(1, "running", 0);
+    check(1, "running", (0, 0));
     t3.background_wait("login", true);
-    check(2, "action", 1);
-    check(3, "action", 1);
-    // As in T3 0.1.17, an open question still says Input while the wait runs.
+    check(2, "action", (1, 0));
+    check(3, "action", (1, 0));
+    // As in T3 0.1.17, an open question still says Input while the wait runs, and alerts.
+    // The sign-in, back once it's answered, doesn't alert again.
     t3.threads.lock().unwrap()[0]["pendingRequestCount"] = json!(1);
-    check(4, "waiting", 1);
+    check(4, "waiting", (1, 1));
     t3.threads.lock().unwrap()[0]["pendingRequestCount"] = json!(0);
-    check(5, "action", 1);
+    check(5, "action", (1, 1));
     // The sign-in ended. Its mark is still in activity, but only the build remains.
     t3.threads.lock().unwrap()[0]["pendingBackgroundTasks"].as_array_mut().unwrap().pop();
-    check(6, "running", 1);
+    check(6, "running", (1, 1));
     // The agent can also clear a mark while it keeps waiting on the same task.
     t3.background_wait("build", true);
-    check(7, "action", 2);
+    check(7, "action", (2, 1));
     t3.background_wait("build", false);
-    check(8, "running", 2);
+    check(8, "running", (2, 1));
 }
 
 #[test]
