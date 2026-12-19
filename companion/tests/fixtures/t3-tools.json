@@ -1,5 +1,5 @@
 {
-  "t3": "0.1.16",
+  "t3": "0.1.17",
   "tools": {
     "list_thread_pull_requests": {
       "inputs": {
@@ -13,7 +13,8 @@
     "orchestrator_capabilities": {
       "inputs": {
         "environmentId": [],
-        "search": []
+        "search": [],
+        "refresh": []
       },
       "required": []
     },
@@ -104,6 +105,7 @@
         "environmentId": [],
         "projectId": [],
         "scratch": [],
+        "reviewPullRequest": [],
         "title": [],
         "generateTitle": [],
         "modelSelection": [],
@@ -135,6 +137,7 @@
         "environmentId": [],
         "projectId": [],
         "allProjects": [],
+        "clientRequestId": [],
         "statuses": [],
         "titleContains": [],
         "settled": [],
@@ -209,6 +212,7 @@
     "t3_thread_send_attachments": {
       "inputs": {
         "threadId": [],
+        "clientRequestId": [],
         "message": [],
         "attachments": []
       },
