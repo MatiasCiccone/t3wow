@@ -3674,6 +3674,8 @@ impl Bridge {
         }
         let text = str_of(&message["text"]);
         let text = match block {
+            // Your quotes as their links, as T3 holds them (T3 0.1.17 reads them as markers).
+            None if message["type"] == "user_message" => cites::collapse(text).unwrap_or_else(|| text.to_string()),
             None => text.to_string(),
             Some((b, key)) => {
                 // The game numbers the blocks it drew, from the view's read of the message,
@@ -5059,8 +5061,9 @@ impl Bridge {
             read.messages.clear();
             read.pages = 0;
         } else {
-            // A quote's link holds the quoted text, encoded: a message of yours with one can
-            // run past what a read gives, and a cut link can't be read. Those are read whole.
+            // A quote holds the quoted text (in its link, or since T3 0.1.17 in a block at the
+            // end of the text): a message of yours with one can run past what a read gives,
+            // and a cut quote can't be read. Those are read whole.
             // Only those the view can show; one read whole before (the last message, read
             // again as it may grow) is taken as it was read.
             let thread = format!("{}:{}", read.view.env, read.view.id);
@@ -5218,7 +5221,12 @@ impl Bridge {
             // show (or a file that isn't here) stays the "[alt]" line it was.
             let mut files: Vec<Picture> = Vec::new();
             let mut shown_files: Vec<String> = Vec::new();
-            for (alt, path, embed) in embedded_files(str_of(&item["text"])) {
+            // Your quotes as their links (T3 0.1.17 reads them into a block): what a quote holds
+            // isn't a file your message embeds.
+            let truncated = item["textTruncated"] == true;
+            let held = if kind == "user_message" { cites::as_held(str_of(&item["text"]), truncated) } else { None };
+            let text = held.as_deref().unwrap_or(str_of(&item["text"]));
+            for (alt, path, embed) in embedded_files(text) {
                 let Some(key) = file_key(&path) else { continue };
                 let named = |kind: &str| if alt.is_empty() { kind.to_string() } else { format!("{kind}: {alt}") };
                 let media = media_kind(&path);
@@ -5236,10 +5244,9 @@ impl Bridge {
                 };
                 files.push(Picture { key, source, label, order: position * 2 + 1, role });
             }
-            let truncated = item["textTruncated"] == true;
             // Your quotes of responses and file selections each stand on a
             // line of their own, drawn as a quote. The agent's own text is as it wrote it.
-            let (raw, cites) = if kind == "user_message" { take_cites(str_of(&item["text"]), truncated) } else { (str_of(&item["text"]).to_string(), Vec::new()) };
+            let (raw, cites) = if kind == "user_message" { take_cites(text, truncated) } else { (text.to_string(), Vec::new()) };
             // With quotes, cut to size here ("…" and all), never inside a quote's mark.
             let cut_here = !cites.is_empty() && raw.chars().count() > VIEW_TEXT_CHARS;
             let raw = if cites.is_empty() { raw } else { cites::capped(&raw, VIEW_TEXT_CHARS) };
