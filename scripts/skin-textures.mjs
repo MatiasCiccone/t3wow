@@ -93,12 +93,6 @@ strokes("shield-off.tga", 2.4, [
 // Snooze: a clock face (a 48-sided polygon) and its hands.
 const face = Array.from({ length: 49 }, (_, i) => [16 + 10.5 * Math.cos((i * Math.PI) / 24), 16 + 10.5 * Math.sin((i * Math.PI) / 24)]);
 strokes("clock.tga", 2.4, [face, [[16, 9.5], [16, 16], [20.5, 19]]]);
-// A thread back from a snooze: T3's alarm clock, with its bells and feet.
-const alarmFace = Array.from({ length: 49 }, (_, i) => [16 + 10.5 * Math.cos((i * Math.PI) / 24), 17.5 + 10.5 * Math.sin((i * Math.PI) / 24)]);
-strokes("alarm.tga", 2.4, [alarmFace, [[16, 12], [16, 17.5], [19, 20]], [[6.7, 4], [2.7, 8]], [[25.3, 4], [29.3, 8]], [[8.5, 25], [5.3, 28]], [[23.5, 25], [26.7, 28]]]);
-// A thread waiting on your input: a question mark in a circle.
-const hook = Array.from({ length: 25 }, (_, i) => [16 + 3.6 * Math.cos(Math.PI + (i * Math.PI * 1.3) / 24), 12.6 + 3.6 * Math.sin(Math.PI + (i * Math.PI * 1.3) / 24)]);
-strokes("question.tga", 2.4, [face, [...hook, [16, 18]], [[16, 22], [16, 22.4]]]);
 // A notice T3 put in a thread: an exclamation mark in a circle (T3's circle-alert).
 strokes("alert.tga", 2.4, [face, [[16, 10], [16, 17.5]], [[16, 22], [16, 22.4]]]);
 // The window's three actions. Refresh: a circle nearly closed, with its arrowhead at the top right.
@@ -113,11 +107,46 @@ strokes("compose.tga", 2.4, [
 const circle = (r) => Array.from({ length: 49 }, (_, i) => [16 + r * Math.cos((i * Math.PI) / 24), 16 + r * Math.sin((i * Math.PI) / 24)]);
 const teeth = Array.from({ length: 8 }, (_, i) => { const a = (i * Math.PI) / 4; return [[16 + 8.5 * Math.cos(a), 16 + 8.5 * Math.sin(a)], [16 + 12 * Math.cos(a), 16 + 12 * Math.sin(a)]]; });
 strokes("gear.tga", 2.4, [circle(8.5), circle(3.2), ...teeth]);
-// Row statuses, as in T3: a dashed ring, a check in a circle, a shield.
+// Row statuses, as in T3. Working: a dashed ring.
 const dashes = Array.from({ length: 8 }, (_, d) => Array.from({ length: 6 }, (_, i) => { const a = ((d + i * 0.11) * Math.PI) / 4; return [16 + 10.5 * Math.cos(a), 16 + 10.5 * Math.sin(a)]; }));
 strokes("spinner.tga", 2.8, dashes);
-strokes("done.tga", 2.4, [face, [[11, 16.5], [14.5, 20], [21, 12.5]]]);
-strokes("shield.tga", 2.4, [[[16, 4.5], [25.5, 8], [25.5, 15.5], [23.5, 21], [16, 27.5], [8.5, 21], [6.5, 15.5], [6.5, 8], [16, 4.5]]]);
+// The statuses that want you, filled with their mark cut out, as T3 draws them since 0.1.17: a
+// shape the outline's outer edge, a notch smaller (a fill reads heavier), the mark cut a little
+// wider than a stroke, and strokes outside the shape (the alarm's bells) drawn on top.
+const NOTCH = 0.875;
+function nearest(px, py, lines) {
+  let d = Infinity;
+  for (const line of lines) {
+    for (let i = 0; i + 1 < line.length; i++) d = Math.min(d, segment(px, py, line[i], line[i + 1]));
+  }
+  return d;
+}
+function filled(name, shape, cut, accent = []) {
+  tga(name, 32, (x, y) => {
+    const qx = 16 + (x - 16) / NOTCH, qy = 16 + (y - 16) / NOTCH;
+    const body = clamp(0.5 - shape(qx, qy) * NOTCH);
+    const hole = clamp(2.6 / 2 + 0.5 - nearest(qx, qy, cut) * NOTCH);
+    return [1, 1, 1, Math.max(body * (1 - hole), clamp(2.1 / 2 + 0.5 - nearest(qx, qy, accent) * NOTCH))];
+  });
+}
+const disc = (cy) => (x, y) => Math.hypot(x - 16, y - cy) - 11.7;
+// Signed distance to a closed polygon, negative inside.
+const polygon = (points) => (x, y) => {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const [xi, yi] = points[i], [xj, yj] = points[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return (inside ? -1 : 1) * nearest(x, y, [[...points, points[0]]]);
+};
+// Done: a check. Input: a question mark. Approval: a shield with an exclamation mark.
+filled("done.tga", disc(16), [[[11, 16.5], [14.5, 20], [21, 12.5]]]);
+const hook = Array.from({ length: 25 }, (_, i) => [16 + 3.6 * Math.cos(Math.PI + (i * Math.PI * 1.3) / 24), 12.6 + 3.6 * Math.sin(Math.PI + (i * Math.PI * 1.3) / 24)]);
+filled("question.tga", disc(16), [[...hook, [16, 18]], [[16, 22], [16, 22.4]]]);
+const shield = polygon([[16, 4.5], [25.5, 8], [25.5, 15.5], [23.5, 21], [16, 27.5], [8.5, 21], [6.5, 15.5], [6.5, 8]]);
+filled("shield.tga", (x, y) => shield(x, y) - 1.2, [[[16, 11], [16, 16]], [[16, 20.5], [16, 20.9]]]);
+// Woke: T3's alarm clock, its hands cut out and its bells on top (the filled one has no feet).
+filled("alarm.tga", disc(17.5), [[[16, 12], [16, 17.5], [19, 20]]], [[[6.7, 4], [2.7, 8]], [[25.3, 4], [29.3, 8]]]);
 // A picture struck through: said where an image couldn't be loaded.
 strokes("image-off.tga", 2.2, [
   [[6, 8], [26, 8], [26, 24], [6, 24], [6, 8]],

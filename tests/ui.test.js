@@ -4693,7 +4693,8 @@ assert(not UI.Woke()["local:t1"], "Woke while still snoozed")
 thread.sn = nil
 inboxWith(envs, { threads = { thread } })
 local row = rowOf("t1")
-assert(row.status.label == "Woke" and row.status.hexColor == "fbbf24" and row.status.iconName == "alarm", row.status.label)
+-- In T3's info blue, as since 0.1.17.
+assert(row.status.label == "Woke" and row.status.hexColor == "60a5fa" and row.status.iconName == "alarm", row.status.label)
 assert(row.status.box.shown and row.age.hidden, "Woke isn't in the status's place")
 
 -- A run says what it's doing; Woke comes back after it, ahead of Done.
@@ -4752,6 +4753,67 @@ reading.sn = nil
 UI.Select(reading)
 inboxWith(envs, { threads = { reading }, view = { e = 1, id = "t7", t = "Thread", s = "completed", items = {} } })
 assert(not UI.Woke()["local:t7"], "Woke on the thread being read")
+return "ok"
+`);
+});
+
+test("a Woke row's clock is Woke's blue alarm, and its menu dismisses the Woke, as in T3 0.1.17", () => {
+  run(`
+local envs = { { id = "local", name = "PC", ok = true } }
+local thread = { e = 1, id = "t1", t = "Thread", s = "completed", set = false, at = time(), p = "web", sn = true }
+inboxWith(envs, { threads = { thread } })
+thread.sn = nil
+inboxWith(envs, { threads = { thread } })
+local row = hoverRow("t1")
+local clock = row.snoozeAction
+assert(clock.shown and clock.enabled and clock.tip == "Woke from snooze", tostring(clock.tip))
+assert(clock.glyph.texturePath:find("alarm$") and clock.glyph.shown, tostring(clock.glyph.texturePath))
+local c = clock.glyph.colorKey
+local function byte(v) return math.floor(v * 255 + 0.5) end
+assert(type(c) == "table" and string.format("%02x%02x%02x", byte(c[1]), byte(c[2]), byte(c[3])) == "60a5fa", "not Woke's blue")
+
+-- Dismiss first, a line, then the presets.
+local function opened()
+  clock.scripts.OnClick(clock, "LeftButton")
+  local list, out = T3WoWDropdownList, {}
+  assert(list.shown, "no menu")
+  for _, r in ipairs(list.rows) do
+    if r.shown then out[#out + 1] = r.entry.separator and "-" or r.text end
+  end
+  return table.concat(out, "|"), list
+end
+local texts, list = opened()
+assert(texts == "Dismiss Woke notification|-|1 hour|4 hours|1 day|1 week", texts)
+assert(not list.rows[2].enabled and list.rows[2].height < list.rows[1].height, "the line can be picked")
+list.rows[3].scripts.OnClick(list.rows[3], "LeftButton")
+assert(sent().t == "snooze" and sent().id == "t1" and sent().mn == 60, "bad snooze")
+assert(UI.Woke()["local:t1"], "snoozing from the game isn't T3's word yet")
+
+-- Dismiss: back to its age, the clock back to Snooze. Nothing goes to T3.
+local before = #queue()
+texts, list = opened()
+list.rows[1].scripts.OnClick(list.rows[1], "LeftButton")
+assert(#queue() == before, "sent to T3")
+assert(not UI.Woke()["local:t1"], "still Woke")
+row = hoverRow("t1")
+assert(row.snoozeAction.tip == "Snooze thread" and row.snoozeAction.glyph.texturePath:find("clock$"), row.snoozeAction.tip)
+assert(row.snoozeAction.glyph.colorKey == "muted", tostring(row.snoozeAction.glyph.colorKey))
+row.IsMouseOver = function() return false end
+row.scripts.OnLeave(row)
+assert(row.status.box.shown == false and not row.age.hidden, "still shows a status")
+
+-- Under Read-only, the game's own Woke can still be dismissed, with no presets.
+local other = { e = 1, id = "t2", t = "Other", s = "completed", set = false, at = time(), p = "web", sn = true }
+inboxWith(envs, { threads = { other }, trust = "readonly" })
+other.sn = nil
+inboxWith(envs, { threads = { other }, trust = "readonly" })
+row = hoverRow("t2")
+clock = row.snoozeAction
+assert(clock.enabled and clock.tip == "Woke from snooze", tostring(clock.tip))
+texts, list = opened()
+assert(texts == "Dismiss Woke notification", texts)
+list.rows[1].scripts.OnClick(list.rows[1], "LeftButton")
+assert(not UI.Woke()["local:t2"], "still Woke under Read-only")
 return "ok"
 `);
 });
