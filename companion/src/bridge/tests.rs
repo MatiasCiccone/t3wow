@@ -55,6 +55,8 @@ struct FakeT3 {
     /// Messages sent with attachments, and the keyed ones by key with what each sent.
     attachment_messages: Mutex<Vec<Value>>,
     attachment_keys: Mutex<HashMap<String, (Value, Value)>>,
+    /// Reads give your quotes as links, as T3 before 0.1.17 read them.
+    quotes_as_links: Mutex<bool>,
 }
 
 /// Inputs T3 added after the T3 Code the tool fixture was recorded from, by tool, and the
@@ -127,6 +129,11 @@ fn cut_text(item: &mut Value, max: usize, offset: usize) {
 }
 
 impl FakeT3 {
+    /// A message's text as reads give it.
+    fn read_quotes(&self, text: &str) -> String {
+        if *self.quotes_as_links.lock().unwrap() { text.to_string() } else { crate::cites::expand_as_t3_reads(text) }
+    }
+
     fn new() -> Arc<FakeT3> {
         Arc::new(FakeT3 {
             calls: Mutex::new(Vec::new()),
@@ -171,6 +178,7 @@ impl FakeT3 {
                 { "id": "Which extras?", "header": "Extras", "question": "Which extras?", "multiSelect": true,
                   "options": [{ "label": "Sound", "description": "" }, { "label": "Chat line", "description": "" }] },
             ])),
+            quotes_as_links: Mutex::new(false),
         })
     }
 
@@ -462,7 +470,11 @@ impl T3 for FakeT3 {
             "t3_thread_read" if args["itemId"].is_string() => {
                 let id = str_of(&args["itemId"]).to_string();
                 let text = self.item_texts.lock().unwrap().get(&id).cloned().unwrap_or_default();
-                let mut item = json!({ "position": 1, "itemId": id, "type": "dynamic_tool", "status": "completed", "text": text });
+                // A message of yours (T3 0.1.17 reads its quotes as markers and a block of
+                // them), else a tool's output.
+                let yours = self.messages.lock().unwrap().values().flatten().any(|m| m["itemId"] == id.as_str() && m["type"] == "user_message");
+                let (kind, text) = if yours { ("user_message", self.read_quotes(&text)) } else { ("dynamic_tool", text) };
+                let mut item = json!({ "position": 1, "itemId": id, "type": kind, "status": "completed", "text": text });
                 cut_text(&mut item, args["maxCharsPerItem"].as_u64().unwrap_or(50_000) as usize, args["textOffset"].as_u64().unwrap_or(0) as usize);
                 json!({ "thread": as_t3_lists(self.thread(&args["threadId"])), "items": [item], "hasMore": false })
             }
@@ -478,6 +490,10 @@ impl T3 for FakeT3 {
                             // T3 0.1.16's timelineItem returns the inline link in text, but
                             // leaves out the composer context holding the file excerpt.
                             it.as_object_mut().unwrap().remove("context");
+                            // T3 0.1.17 reads your quotes as markers and a block of them.
+                            if it["type"] == "user_message" {
+                                it["text"] = json!(self.read_quotes(str_of(&it["text"])));
+                            }
                             cut_text(&mut it, max, 0);
                             it
                         })
@@ -2900,64 +2916,77 @@ fn a_quote_of_the_agents_response_reaches_the_game_tied_to_the_words_it_quotes()
     assert!(!rig.bridge.snapshot().to_string().contains("m-answer"), "an id the game doesn't need went out");
 }
 
+/// A message of yours with quotes past what one read whole gives (`QUOTE_TEXT_CHARS`), as T3
+/// reads it: links (before 0.1.17) or markers and a block of quotes.
+fn long_quotes(t3: &FakeT3) -> String {
+    // A link holds the text percent-encoded, nine times its length: one is enough.
+    let (quotes, comment) = if *t3.quotes_as_links.lock().unwrap() { (1, 2300) } else { (3, 7000) };
+    let cite = |n: usize| crate::cites::Cite {
+        env: "local".into(), thread: "t1".into(), message: "m-answer".into(), text: "引".repeat(700), start: 0, end: 700,
+        prefix: String::new(), suffix: String::new(), comment: Some(format!("{n}{}", "注".repeat(comment))),
+    };
+    let text = (0..quotes).map(|n| format!("[Assistant quote]({}) ", crate::cites::href(&cite(n)))).collect::<String>() + "Why?";
+    let read = t3.read_quotes(&text).chars().count();
+    assert!(read > QUOTE_TEXT_CHARS as usize, "the quote fits a whole read: {read}");
+    text
+}
+
 #[test]
 fn a_message_of_yours_cut_short_in_a_quote_is_read_whole() {
-    let mut rig = Rig::new(23_000_000);
-    let long = "引".repeat(700);
-    let cite = crate::cites::Cite {
-        env: "local".into(), thread: "t1".into(), message: "m-answer".into(), text: long.clone(), start: 0, end: 700,
-        prefix: String::new(), suffix: String::new(), comment: Some("注".repeat(2300)),
-    };
-    // Past one read whole too (a long comment): read on from where it stopped.
-    let text = format!("[Assistant quote]({}) Why?", crate::cites::href(&cite));
-    assert!(text.chars().count() > 20_000, "the link fits a whole read: {}", text.chars().count());
-    assert!(text.chars().count() > 6000, "the link fits a read: {}", text.chars().count());
-    let mut messages = conversation(&["question", &format!("Answer: {long}"), &text]);
-    messages[1]["messageId"] = json!("m-answer");
-    messages[2]["itemId"] = json!("m-you");
-    rig.t3.messages.lock().unwrap().insert("t1".into(), messages);
-    rig.t3.item_texts.lock().unwrap().insert("m-you".into(), text);
-    rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [{ "s": 1, "t": "ui", "o": true }, { "s": 2, "t": "open", "id": "t1" }] }));
-    rig.bridge.tick();
-    let items = view_items(&rig);
-    let quote = &items[2]["g"][0];
-    assert_eq!((quote["q"].as_str().map(|q| q.chars().count()), quote["i"].as_u64()), (Some(700), Some(2)), "{}", items[2]);
-    assert_eq!(items[2]["g"][1], "Why?");
-    assert_eq!(quote["cm"].as_str().map(|c| c.chars().count()), Some(1001), "the comment, as much as the game shows");
-    let whole_reads = |rig: &Rig| rig.t3.calls_to("t3_thread_read").into_iter().filter(|a| a["itemId"] == "m-you").count();
-    assert_eq!(whole_reads(&rig), 2, "one read, and one on from where it stopped");
-    // The thread moves on with your message still its last: read again (it may grow), it's
-    // taken as read whole before.
-    let reads = rig.t3.calls_to("t3_thread_read").len();
-    rig.t3.set("running", "2026-11-06T10:05:00Z");
-    rig.advance(61_000);
-    rig.bridge.tick();
-    assert!(rig.t3.calls_to("t3_thread_read").len() > reads, "the thread wasn't read again");
-    assert_eq!(whole_reads(&rig), 2, "read whole again");
-    assert_eq!(view_items(&rig)[2]["g"][0]["i"], 2, "the quote is gone after the read");
+    for links in [false, true] {
+        let mut rig = Rig::new(23_000_000);
+        *rig.t3.quotes_as_links.lock().unwrap() = links;
+        // Past one read whole too (long comments): read on from where it stopped.
+        let text = long_quotes(&rig.t3);
+        let mut messages = conversation(&["question", &format!("Answer: {}", "引".repeat(700)), &text]);
+        messages[1]["messageId"] = json!("m-answer");
+        messages[2]["itemId"] = json!("m-you");
+        rig.t3.messages.lock().unwrap().insert("t1".into(), messages);
+        rig.t3.item_texts.lock().unwrap().insert("m-you".into(), text);
+        rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [{ "s": 1, "t": "ui", "o": true }, { "s": 2, "t": "open", "id": "t1" }] }));
+        rig.bridge.tick();
+        let items = view_items(&rig);
+        let g = items[2]["g"].as_array().unwrap();
+        let quote = &g[0];
+        assert_eq!((quote["q"].as_str().map(|q| q.chars().count()), quote["i"].as_u64()), (Some(700), Some(2)), "links {links}: {}", items[2]);
+        assert_eq!(g.last().unwrap(), "Why?");
+        assert_eq!(quote["cm"].as_str().map(|c| c.chars().count()), Some(1001), "the comment, as much as the game shows");
+        let whole_reads = |rig: &Rig| rig.t3.calls_to("t3_thread_read").into_iter().filter(|a| a["itemId"] == "m-you").count();
+        assert_eq!(whole_reads(&rig), 2, "one read, and one on from where it stopped");
+        // The thread moves on with your message still its last: read again (it may grow), it's
+        // taken as read whole before.
+        let reads = rig.t3.calls_to("t3_thread_read").len();
+        rig.t3.set("running", "2026-11-06T10:05:00Z");
+        rig.advance(61_000);
+        rig.bridge.tick();
+        assert!(rig.t3.calls_to("t3_thread_read").len() > reads, "the thread wasn't read again");
+        assert_eq!(whole_reads(&rig), 2, "read whole again");
+        assert_eq!(view_items(&rig)[2]["g"][0]["i"], 2, "the quote is gone after the read");
+    }
 }
 
 #[test]
 fn a_whole_read_that_fails_on_the_way_is_tried_again_next_poll() {
-    let mut rig = Rig::new(23_000_000);
-    let cite = crate::cites::Cite {
-        env: "local".into(), thread: "t1".into(), message: "m-answer".into(), text: "引".repeat(700), start: 0, end: 700,
-        prefix: String::new(), suffix: String::new(), comment: Some("注".repeat(2300)),
-    };
-    let text = format!("[Assistant quote]({}) Why?", crate::cites::href(&cite));
-    let mut messages = conversation(&["question", &format!("Answer: {}", "引".repeat(700)), &text, "An answer after it."]);
-    messages[1]["messageId"] = json!("m-answer");
-    messages[2]["itemId"] = json!("m-you");
-    rig.t3.messages.lock().unwrap().insert("t1".into(), messages);
-    rig.t3.item_texts.lock().unwrap().insert("m-you".into(), text);
-    *rig.t3.fail_offset_once.lock().unwrap() = Some(QUOTE_TEXT_CHARS);
-    rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [{ "s": 1, "t": "ui", "o": true }, { "s": 2, "t": "open", "id": "t1" }] }));
-    rig.bridge.tick();
-    assert!(view_items(&rig)[2]["g"][0]["q"].is_null(), "a quote from half a link: {}", view_items(&rig)[2]);
-    // Nothing changed in the thread: the next poll reads it all again, and the quote comes.
-    rig.advance(61_000);
-    rig.bridge.tick();
-    assert_eq!(view_items(&rig)[2]["g"][0]["i"], 2, "{}", view_items(&rig)[2]);
+    for links in [false, true] {
+        let mut rig = Rig::new(23_000_000);
+        *rig.t3.quotes_as_links.lock().unwrap() = links;
+        let text = long_quotes(&rig.t3);
+        let mut messages = conversation(&["question", &format!("Answer: {}", "引".repeat(700)), &text, "An answer after it."]);
+        messages[1]["messageId"] = json!("m-answer");
+        messages[2]["itemId"] = json!("m-you");
+        rig.t3.messages.lock().unwrap().insert("t1".into(), messages);
+        rig.t3.item_texts.lock().unwrap().insert("m-you".into(), text);
+        *rig.t3.fail_offset_once.lock().unwrap() = Some(QUOTE_TEXT_CHARS);
+        rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [{ "s": 1, "t": "ui", "o": true }, { "s": 2, "t": "open", "id": "t1" }] }));
+        rig.bridge.tick();
+        let g = view_items(&rig)[2]["g"].clone();
+        assert!(g[0]["q"].is_null(), "a quote from half a link: {g}");
+        assert!(!g.to_string().contains("assistant"), "links {links}: a marker or the block went out: {g}");
+        // Nothing changed in the thread: the next poll reads it all again, and the quote comes.
+        rig.advance(61_000);
+        rig.bridge.tick();
+        assert_eq!(view_items(&rig)[2]["g"][0]["i"], 2, "{}", view_items(&rig)[2]);
+    }
 }
 
 #[test]
@@ -4311,6 +4340,33 @@ fn an_image_a_message_embeds_from_a_file_follows_that_message() {
 [the chart]
 
 [gone]");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_quote_of_an_image_embed_adds_no_picture_to_your_message() {
+    let dir = std::env::temp_dir().join(format!("t3wow-quoted-embed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("chart.png");
+    std::fs::write(&file, b"png bytes").unwrap();
+    let embed = format!("![the chart]({})", file.display().to_string().replace('\\', "/"));
+    let quote = crate::cites::Cite {
+        env: "local".into(), thread: "t1".into(), message: "m-answer".into(), text: embed.clone(), start: 0, end: embed.encode_utf16().count() as u64,
+        prefix: String::new(), suffix: String::new(), comment: None,
+    };
+    let mut rig = Rig::new(35_000_000);
+    let painter = FakePainter::default();
+    rig.bridge.set_painter(Some(Box::new(painter.clone())));
+    let mut messages = conversation(&["chart it", &embed, &format!("[Assistant quote]({}) Why?", crate::cites::href(&quote))]);
+    messages[1]["messageId"] = json!("m-answer");
+    rig.t3.messages.lock().unwrap().insert("t1".into(), messages);
+    rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "im": 1, "q": [{ "s": 1, "t": "ui", "o": true }, { "s": 2, "t": "open", "id": "t1" }] }));
+    rig.bridge.tick();
+    // The agent's image only: the quote (read into T3 0.1.17's block) embeds nothing.
+    assert_eq!(painter.calls(), vec![format!("picture {}", file.display().to_string().replace('\\', "/"))]);
+    let items = view_items(&rig);
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert_eq!(items[2]["g"][0]["q"], embed.as_str(), "{}", items[2]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
