@@ -205,8 +205,14 @@ fn pull_request_links(thread: &Value) -> Vec<Value> {
 
 /// Waiting on a question, a user action, an approval, or a card only T3 can answer.
 fn needs_you(status: &str) -> bool {
-    status == "waiting" || status == "approval" || status == CARD
+    status == "waiting" || status == ACTION || status == "approval" || status == CARD
 }
+
+/// The status a working thread gets while its agent waits on something only you can do
+/// outside the thread (`t3_background_wait` with `needsUserAction`, a sign-in, say) and
+/// asks nothing. T3 0.1.17's sidebar says "Needs you" for it, but its thread list still
+/// says "waiting".
+const ACTION: &str = "action";
 
 /// The status a working thread gets while its agent waits on a card that only T3's own
 /// window can answer: a secret (`request_secret`) or a machine link. T3's sidebar says
@@ -2153,9 +2159,9 @@ struct Pending {
     /// The thread's `updatedAt` when read, and when that was.
     updated: String,
     read_at: i64,
-    /// What it waits on: None, or the status the game shows ("waiting" for a question or user action,
-    /// "approval" for a permission prompt, which T3's pending list leaves out, CARD for a
-    /// card only T3 can answer).
+    /// What it waits on: None, or the status the game shows ("waiting" for a question, ACTION
+    /// for a user action, "approval" for a permission prompt, which T3's pending list leaves
+    /// out, CARD for a card only T3 can answer).
     status: Option<&'static str>,
     /// The card, when it waits on one.
     card: Option<Card>,
@@ -4066,9 +4072,9 @@ impl Bridge {
         }
     }
 
-    /// A thread waiting on a question or a user action shows as "waiting" (Needs you),
-    /// as in T3's sidebar, so it notifies and leaves the Working group; one waiting on a
-    /// card only T3 can answer shows as CARD. The thread (its pending count and its latest
+    /// A thread waiting on a question shows as "waiting" (Input) and one waiting on a user
+    /// action as ACTION (Needs you), as in T3's sidebar, so it notifies and leaves the
+    /// Working group; one waiting on a card only T3 can answer shows as CARD. The thread (its pending count and its latest
     /// few items) is read again only when it changed or the read is old.
     fn check_question(&mut self, i: usize) -> Result<(), T3Error> {
         let Some(listed) = self.poll_run.as_ref().and_then(|run| run.listed.as_ref()) else { return Ok(()) };
@@ -4105,7 +4111,7 @@ impl Bridge {
                     Some((card, item)) => (Some(CARD), Some(card), item["itemId"].as_str().map(str::to_string)),
                     None => {
                         let task = background_input(&read);
-                        (task.as_ref().map(|_| "waiting"), None, task)
+                        (task.as_ref().map(|_| ACTION), None, task)
                     }
                 };
                 self.pending_counts.insert(key.clone(), Pending { updated, read_at: now, status, card, request });
@@ -5212,9 +5218,16 @@ impl Bridge {
         let more = messages.len() > items.len() || earlier;
         let pending = thread["pendingRequestCount"].as_u64().unwrap_or(0) > 0;
         let background = self.pending_counts.get(&format!("{env}:{id}")).is_some_and(|p| {
-            p.status == Some("waiting") && awaited_tasks(thread).any(|id| Some(id) == p.request.as_deref())
+            p.status == Some(ACTION) && awaited_tasks(thread).any(|id| Some(id) == p.request.as_deref())
         });
-        let status = if (pending || background) && working(str_of(&thread["status"])) { "waiting" } else { str_of(&thread["status"]) };
+        let running = working(str_of(&thread["status"]));
+        let status = if running && pending {
+            "waiting"
+        } else if running && background {
+            ACTION
+        } else {
+            str_of(&thread["status"])
+        };
         let mut built = json!({
             "e": env,
             "id": id,

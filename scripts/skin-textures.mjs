@@ -147,6 +147,11 @@ const shield = polygon([[16, 4.5], [25.5, 8], [25.5, 15.5], [23.5, 21], [16, 27.
 filled("shield.tga", (x, y) => shield(x, y) - 1.2, [[[16, 11], [16, 16]], [[16, 20.5], [16, 20.9]]]);
 // Woke: T3's alarm clock, its hands cut out and its bells on top (the filled one has no feet).
 filled("alarm.tga", disc(17.5), [[[16, 12], [16, 17.5], [19, 20]]], [[[6.7, 4], [2.7, 8]], [[25.3, 4], [29.3, 8]]]);
+// Needs you: T3's filled person, its exclamation mark stroked beside it (its 24-unit grid scaled
+// to 32): a head, and shoulders cut from a circle under it.
+const userHead = (x, y) => Math.hypot(x - 13.33, y - 10.67) - 5.33;
+const shoulders = (x, y) => Math.max(Math.hypot(x - 13.33, y - 28) - 10.67, x - 18.67, y - 28);
+filled("user-exclamation.tga", (x, y) => Math.min(userHead(x, y), shoulders(x, y)) - 1.2, [], [[[26.67, 17.33], [26.67, 23.33]], [[26.67, 28], [26.67, 28.4]]]);
 // A picture struck through: said where an image couldn't be loaded.
 strokes("image-off.tga", 2.2, [
   [[6, 8], [26, 8], [26, 24], [6, 24], [6, 8]],

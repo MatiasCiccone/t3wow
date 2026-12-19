@@ -36,6 +36,8 @@ local STATUS = {
     waiting = { "Input", "a5b4fc", "question", notice = "Awaiting input" }, approval = { "Approval", "fbbf24", "shield", notice = "Approve in T3" }, interrupted = { "Stopped", "a0a0a0" }, cancelled = { "Stopped", "a0a0a0" },
     -- A card only T3's own window can answer (a secret, a machine link): T3 says Input too.
     card = { "Input", "a5b4fc", "question", notice = "Answer in T3" },
+    -- Something only you can do outside the thread, such as a sign-in, with no question: T3 0.1.17 says Needs you.
+    action = { "Needs you", "a5b4fc", "user-exclamation" },
     idle = { "Idle", "a0a0a0" }, rolled_back = { "Rolled back", "a0a0a0" }, watching = { "Waiting", "ffd100" },
 }
 -- A linked pull request's state, in the colors GitHub gives them. Another state keeps the
@@ -1248,7 +1250,7 @@ local function renderList()
             local key = t.e .. ":" .. t.par
             launched[key] = launched[key] or {}
             table.insert(launched[key], t)
-        elseif searching or t.g or t.pin or not (t.par or t.ag) or parent or t.set or inWorking(t.s) or t.s == "waiting" or t.s == "approval" or t.s == "card" then
+        elseif searching or t.g or t.pin or not (t.par or t.ag) or parent or t.set or inWorking(t.s) or UI.Waits.NeedsYou(t.s) then
             table.insert(groups[groupOf(t)], t)
         end
     end
@@ -5686,7 +5688,7 @@ local DEFAULTS = {
 }
 local EVENT_SETTING = {
     completed = "onCompleted", idle = "onCompleted", rolled_back = "onCompleted",
-    waiting = "onWaiting", approval = "onWaiting", card = "onWaiting", failed = "onFailed", interrupted = "onStopped", cancelled = "onStopped",
+    waiting = "onWaiting", action = "onWaiting", approval = "onWaiting", card = "onWaiting", failed = "onFailed", interrupted = "onStopped", cancelled = "onStopped",
 }
 local DURATIONS = { 5, 8, 15, 30, 0 } -- 0: until clicked
 
@@ -5747,7 +5749,7 @@ end
 local TOAST_WIDTH, TOAST_HEIGHT, TOAST_GAP, TOAST_LIMIT = 320, 60, 6, 10
 -- A notification's icon: a circle in the status color with a check, a cross or a "?".
 local STATUS_ICON = {
-    completed = "check", idle = "check", rolled_back = "check", waiting = "?", approval = "?", card = "?",
+    completed = "check", idle = "check", rolled_back = "check", waiting = "?", action = "?", approval = "?", card = "?",
     failed = "close", interrupted = "close", cancelled = "close",
 }
 
@@ -6347,7 +6349,7 @@ local function announce(data)
     end
     local waiting = 0
     for _, t in ipairs(data.threads or {}) do
-        if t.s == "waiting" and not t.set then waiting = waiting + 1 end
+        if (t.s == "waiting" or t.s == "action") and not t.set then waiting = waiting + 1 end
     end
     print(tag .. " connected to T3." .. (waiting > 0 and format(" |cffff8000%d %s you.|r", waiting, waiting == 1 and "thread needs" or "threads need") or ""))
 end

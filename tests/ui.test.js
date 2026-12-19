@@ -2790,6 +2790,7 @@ alert("completed")
 alert("failed")
 alert("approval")
 alert("waiting")
+alert("action")
 soundsFound = false
 alert("completed")
 T3WoWDB.settings.sound = false
@@ -2802,7 +2803,7 @@ function PlaySoundFile(path, channel) played[#played + 1] = path:match("Media.(.
 function PlaySound(kit) played[#played + 1] = "kit" .. kit end` });
   assert.equal(out, [
     "notification-completion.mp3@SFX", "notification-completion.mp3@SFX",
-    "notification-input.mp3@SFX", "notification-input.mp3@SFX",
+    "notification-input.mp3@SFX", "notification-input.mp3@SFX", "notification-input.mp3@SFX",
     "notification-completion.mp3@SFX", "kit3081",
   ].join(" "));
 });
@@ -4631,6 +4632,40 @@ inboxWith(envs, { threads = { thread }, view = { e = 1, id = "t1", t = "Thread",
 thread.s = "completed"
 inboxWith(envs, { threads = { thread }, view = { e = 1, id = "t1", t = "Thread", s = "completed", items = {} } })
 assert(not UI.Unread()["local:t1"], "Done on the thread being read")
+return "ok"
+`);
+});
+
+test("a thread whose agent waits on something only you can do says Needs you, as in T3 Code 0.1.17", () => {
+  run(`
+printed = {}
+local envs = { { id = "local", name = "PC", ok = true } }
+local function count(label)
+  for _, f in ipairs(frames) do
+    if type(f.text) == "table" and f.text.text == label and f.shown then return tonumber(f.count.text) end
+  end
+end
+local thread = { e = 1, id = "t1", t = "Sign in", s = "action", set = false, at = time(), p = "web" }
+-- An agent-started thread with no launcher listed shows only while it needs you.
+local delegated = { e = 1, id = "a1", t = "Delegated sign-in", s = "action", set = false, ag = true, at = time(), p = "web" }
+inboxWith(envs, { threads = { thread, delegated } })
+local row
+for _, f in ipairs(frames) do if f.kind == "Button" and rawget(f, "thread") and f.thread.id == "t1" then row = f end end
+-- T3's label and its Input indigo, with a person and an exclamation mark.
+assert(row.status.label == "Needs you" and row.status.hexColor == "a5b4fc", row.status.label)
+assert(row.status.iconName == "user-exclamation" and row.status.icon.shown, tostring(row.status.iconName))
+assert(count("Open") == 2 and (count("Working") or 0) == 0, "Open " .. tostring(count("Open")) .. ", Working " .. tostring(count("Working")))
+-- Nothing to answer here and no card in T3: no Stop, and the agent says what to do.
+UI.Select(thread)
+assert(not find("Button", "Stop").shown, "offers Stop")
+assert(showing("^Needs you"), "the header doesn't say it")
+
+-- It notifies as a thread that needs you, with the input sound.
+T3WoWDB.settings.onWaiting = false
+assert(UI.Alert({ id = "t9", e = "local", s = "action", t = "Other" }) == "not shown: turned off in Settings")
+T3WoWDB.settings.onWaiting = true
+UI.Alert({ id = "t9", e = "local", s = "action", t = "Other" })
+assert(printed[#printed]:find("Other: |cffa5b4fcNeeds you|r", 1, true), printed[#printed])
 return "ok"
 `);
 });
