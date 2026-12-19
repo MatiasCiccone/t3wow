@@ -645,9 +645,13 @@ local function header(index, parent)
         h:SetSize(SIZE.row, 26)
         h.chevron = Skin.Glyph(h, "chevron", 12, "label")
         h.chevron:SetPoint("LEFT", 4, 0)
+        -- A named group's icon (T3 0.1.17), as the game icon the companion picked for it.
+        h.icon = h:CreateTexture(nil, "ARTWORK")
+        h.icon:SetSize(14, 14)
+        h.icon:SetPoint("LEFT", 20, 0)
+        h.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
         h.text = h:CreateFontString(nil, "OVERLAY")
         h.text:SetFontObject(Skin.fonts.label)
-        h.text:SetPoint("LEFT", 20, 0)
         h.count = h:CreateFontString(nil, "OVERLAY")
         h.count:SetFontObject(Skin.fonts.label)
         h.count:SetPoint("RIGHT", -8, 0)
@@ -1218,8 +1222,12 @@ local function renderList()
     -- A pin brings the whole active group with it, even when search hides the pinned row.
     -- T3 joins by group id across machines. Launcher ids belong to just one machine.
     local pinned, byId, launched = {}, {}, {}
+    -- A group's icon lives on its members (T3 0.1.17): the first that has one shows in every
+    -- section, as in T3's sidebar.
+    local groupIcons = {}
     for _, t in ipairs(threads) do
         byId[t.e .. ":" .. t.id] = t
+        if t.g and t.gi and not groupIcons[t.g] then groupIcons[t.g] = t end
         if t.g and t.pin and not t.set and not t.sn then pinned[t.g] = true end
     end
     local function groupOf(t)
@@ -1259,11 +1267,17 @@ local function renderList()
     local y, rowIndex, headerIndex = 0, 0, 0
     local folded = searching and search.folded or collapsed
     local more = inbox and type(inbox.more) == "table" and inbox.more or {}
-    local function heading(parent, key, label, count, indent)
+    -- group: the thread that carries a named group's icon (`gi`) and color (`gc`).
+    local function heading(parent, key, label, count, indent, group)
         headerIndex = headerIndex + 1
         local h = header(headerIndex, parent)
         h:SetWidth(SIZE.row - indent)
-        h.text:SetText(label)
+        local icon = group and tonumber(group.gi)
+        local color = group and type(group.gc) == "string" and group.gc:match("^%x%x%x%x%x%x$")
+        h.icon:SetTexture(icon)
+        h.icon:SetShown(icon ~= nil)
+        h.text:SetPoint("LEFT", icon and 38 or 20, 0)
+        h.text:SetText(color and format("|cff%s%s|r", color, label) or label)
         h.count:SetText(count)
         Skin.PointGlyph(h.chevron, folded[key])
         h:SetPoint("TOPLEFT", indent, -y)
@@ -1325,7 +1339,7 @@ local function renderList()
             for _, t in ipairs(groups[key]) do
                 local block = members[t.g]
                 if block and t == block[1] then
-                    if heading(parent, key .. ":" .. t.g, t.gn, #block, 12) then
+                    if heading(parent, key .. ":" .. t.g, t.gn, #block, 12, groupIcons[t.g]) then
                         for _, member in ipairs(block) do place(member, 12) end
                     end
                 elseif not t.g and not groupsFirst then

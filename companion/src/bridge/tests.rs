@@ -77,9 +77,12 @@ fn is_scan(args: &Value) -> bool {
 /// A thread as T3 0.1.10 lists or reads it: only its open pull requests, with how many are
 /// linked and how many open beside them. `list_thread_pull_requests` still gives them all.
 fn as_t3_lists(mut thread: Value) -> Value {
-    // T3 0.1.16 sends a group's id and name together, and omits an absent group.
+    // T3 0.1.16 sends a group's id and name together, and omits an absent group. Since
+    // 0.1.17 a group can carry an icon, left out when it has none.
     if thread["group"].is_null() {
         thread.as_object_mut().unwrap().remove("group");
+    } else if let Some(icon) = thread["group"].get("icon") {
+        assert_t3_group_icon(icon);
     }
     if thread.as_object_mut().unwrap().remove("pinnedAt").is_some_and(|at| at.is_string()) {
         thread["pinned"] = json!(true);
@@ -94,6 +97,24 @@ fn as_t3_lists(mut thread: Value) -> Value {
         thread["pullRequests"] = json!(open);
     }
     thread
+}
+
+/// A group's icon as T3 0.1.17 stores one: a Lucide icon or a monogram, each with one of its
+/// 18 colors, or an emoji with none.
+fn assert_t3_group_icon(icon: &Value) {
+    const COLORS: [&str; 18] = ["gray", "red", "orange", "amber", "yellow", "lime", "green", "emerald", "teal", "cyan", "sky", "blue", "indigo", "violet", "purple", "fuchsia", "pink", "rose"];
+    let mut fields: Vec<&str> = icon.as_object().expect("an icon is an object").keys().map(String::as_str).collect();
+    fields.sort_unstable();
+    let (kind, expected): (&str, &[&str]) = match str_of(&icon["kind"]) {
+        "lucide" => ("lucide", &["color", "kind", "name"]),
+        "monogram" => ("monogram", &["color", "kind", "text"]),
+        "emoji" => ("emoji", &["emoji", "kind"]),
+        other => panic!("T3 has no {other:?} icon"),
+    };
+    assert_eq!(fields, expected, "a {kind} icon's fields");
+    if kind != "emoji" {
+        assert!(COLORS.contains(&str_of(&icon["color"])), "T3 has no {} color", icon["color"]);
+    }
 }
 
 /// An item's text cut to `max` chars from `offset`, as T3 cuts it.
@@ -953,6 +974,43 @@ fn the_list_keeps_group_identity_and_pins_across_machines() {
     for row in rig.bridge.snapshot()["threads"].as_array().unwrap() {
         assert!(row.get("g").is_none() && row.get("gn").is_none() && row.get("pin").is_none());
     }
+}
+
+#[test]
+fn a_groups_icon_reaches_the_game_as_a_game_icon_and_its_color() {
+    let mut rig = Rig::new(3_000_000);
+    let icons = [
+        json!({ "kind": "lucide", "name": "rocket", "color": "amber" }),
+        // Any Lucide name an agent picks: the game has nothing like a cpu.
+        json!({ "kind": "lucide", "name": "cpu", "color": "sky" }),
+        json!({ "kind": "monogram", "text": "AI", "color": "rose" }),
+        json!({ "kind": "emoji", "emoji": "🚀" }),
+    ];
+    for icon in &icons {
+        rig.t3.threads.lock().unwrap()[0]["group"] = json!({ "id": "release_1", "name": "Ship", "icon": icon });
+        rig.advance(15_000);
+        rig.bridge.tick();
+        let snapshot = rig.bridge.snapshot();
+        let row = snapshot["threads"].as_array().unwrap().iter().find(|t| t["id"] == "t1").unwrap().clone();
+        let shown = (row["gi"].as_u64(), row["gc"].as_str().map(str::to_string));
+        let expected = match str_of(&icon["kind"]) {
+            "lucide" if icon["name"] == "rocket" => (Some(132262), Some("ffb900".to_string())),
+            "lucide" => (Some(133639), Some("00bcff".to_string())),
+            "monogram" => (Some(133639), Some("ff637e".to_string())),
+            _ => (Some(133639), None),
+        };
+        assert_eq!(shown, expected, "for {icon}");
+        assert_eq!(row["gn"], "Ship");
+    }
+
+    // A group without an icon, as on T3 0.1.16, shows as before: its name alone.
+    rig.t3.threads.lock().unwrap()[0]["group"] = json!({ "id": "release_1", "name": "Ship" });
+    rig.advance(15_000);
+    rig.bridge.tick();
+    let snapshot = rig.bridge.snapshot();
+    let row = snapshot["threads"].as_array().unwrap().iter().find(|t| t["id"] == "t1").unwrap().clone();
+    assert_eq!(row["gn"], "Ship");
+    assert!(row.get("gi").is_none() && row.get("gc").is_none());
 }
 
 #[test]

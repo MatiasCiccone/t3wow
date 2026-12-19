@@ -845,6 +845,39 @@ return "ok"
 `);
 });
 
+test("a named group's heading shows its icon and color, and a group without one shows its name alone", () => {
+  run(`
+local function header(label)
+  for _, f in ipairs(frames) do
+    if f.shown and type(f.text) == "table" and type(f.text.text) == "string" and f.text.text:find(label, 1, true) and f.icon then return f end
+  end
+end
+local threads = {
+  -- The icon is on one member only: the heading takes it from whichever has it.
+  { e = 1, id = "a0", t = "Untouched", p = "app", s = "completed", at = time() + 1, g = "one", gn = "Rockets" },
+  { e = 1, id = "a", t = "Launch", p = "app", s = "completed", at = time(), g = "one", gn = "Rockets", gi = 132262, gc = "fbbf24" },
+  { e = 1, id = "b", t = "Chat", p = "app", s = "completed", at = time() - 1, g = "two", gn = "Emoji", gi = 133639 },
+  -- From a T3 before 0.1.17, or a group with no icon.
+  { e = 1, id = "c", t = "Old", p = "app", s = "completed", at = time() - 2, g = "three", gn = "Plain" },
+}
+inboxWith(ENVS, { threads = threads })
+local rockets, emoji, plain = header("Rockets"), header("Emoji"), header("Plain")
+assert(rockets.text.text == "|cfffbbf24Rockets|r", rockets.text.text)
+assert(rockets.icon.texturePath == 132262 and rockets.icon.shown, "no rocket")
+assert(emoji.text.text == "Emoji" and emoji.icon.texturePath == 133639 and emoji.icon.shown, "an icon without a color")
+assert(plain.text.text == "Plain" and not plain.icon.shown, "an icon on a group without one")
+assert(not header("Open").icon.shown, "a section heading has a group's icon")
+-- Headings are reused: one that showed an icon loses it with the group's.
+for _, t in ipairs(threads) do t.gi, t.gc = nil, nil end
+inboxWith(ENVS, { threads = threads })
+for _, label in ipairs({ "Rockets", "Emoji", "Plain", "Open" }) do
+  local h = header(label)
+  assert(h.text.text == label and not h.icon.shown, label .. " kept an icon or color")
+end
+return "ok"
+`);
+});
+
 test("An agent-launched thread with no known launcher keeps out of Open, as in T3's sidebar", () => {
   run(`
 local function count(label)
