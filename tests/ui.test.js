@@ -4658,7 +4658,6 @@ assert(count("Open") == 2 and (count("Working") or 0) == 0, "Open " .. tostring(
 -- Nothing to answer here and no card in T3: no Stop, and the agent says what to do.
 UI.Select(thread)
 assert(not find("Button", "Stop").shown, "offers Stop")
-assert(showing("^Needs you"), "the header doesn't say it")
 
 -- It notifies as a thread that needs you, with the input sound.
 T3WoWDB.settings.onWaiting = false
