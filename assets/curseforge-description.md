@@ -10,9 +10,9 @@ T3 WoW puts T3 Code inside your WoW: Forever client, so you can read and reply t
 
 **On a Mac:** the companion is the T3 WoW app, which lives in the menu bar. See On a Mac below.
 
-## Made for T3 Code 0.1.16
+## Made for T3 Code 0.1.17
 
-**T3 WoW is developed and tested against the stable release of T3 Code, version 0.1.16.** On any other version, including pre-release builds, parts of it may not work.
+**T3 WoW is developed and tested against the stable release of T3 Code, version 0.1.17.** On any other version, including pre-release builds, parts of it may not work.
 
 ## Highlights
 
@@ -31,7 +31,7 @@ T3 WoW puts T3 Code inside your WoW: Forever client, so you can read and reply t
 
 **Your threads, as in T3.** The window lists your T3 Code threads from this PC and from any machines linked to it, grouped like T3's sidebar. Pinned sits above Open. Named groups keep related threads together across projects and machines, even while they work, under their T3 color and a game icon in place of T3's. Pin one active member in T3 to pin the active group. Working, Snoozed and Settled sit at the bottom and grow upward as you open them. Each row shows the project, the title and the machine. Threads an agent starts sit under their launcher in the same section unless they have a group or pin of their own. **Search**, over the list, narrows it as you type to threads whose title, group name, project or machine matches. Enter opens the first one. The mouse's side buttons go back and forward through the threads you've opened.
 
-**What a row tells you.** The top right shows the thread's status while it has one: Working with how long it has run, Waiting, Input, Approval, Failed, Woke when it came back from a snooze, or Done when it finished and you haven't opened it in the game. Otherwise it shows the thread's age. Across from the machine is its pull request, green when open, purple when merged and red when closed; click it to open it in your browser, or hover +2 and the like to pick from several. Hover a row for **Settle** (**Unsettle** on a settled thread) and **Snooze**, which offers T3's snooze times, **Indefinitely** for a snooze with no time set to wake, and **Custom…** for a time you type, such as `45m`, `5pm`, `tomorrow 9am` or `fri 3pm`. On a snoozed thread the clock wakes it, and on a Woke one its menu starts with **Dismiss Woke notification**. A thread that needs you offers only **Settle**, and a settled one only **Unsettle**.
+**What a row tells you.** The top right shows the thread's status while it has one: Working with how long it has run, Waiting, Input, Needs you when an agent waits on something only you can do (a sign-in, say), Approval, Failed, Woke when it came back from a snooze, or Done when it finished and you haven't opened it in the game. Otherwise it shows the thread's age. Across from the machine is its pull request, green when open, purple when merged and red when closed; click it to open it in your browser, or hover +2 and the like to pick from several. Hover a row for **Settle** (**Unsettle** on a settled thread) and **Snooze**, which offers T3's snooze times, **Indefinitely** for a snooze with no time set to wake, and **Custom…** for a time you type, such as `45m`, `5pm`, `tomorrow 9am` or `fri 3pm`. On a snoozed thread the clock wakes it, and on a Woke one its menu starts with **Dismiss Woke notification**. A thread that needs you offers only **Settle**, and a settled one only **Unsettle**.
 
 **Read and reply.** Pick a thread to read its conversation. Its header shows the branch its checkout is on and lists its pull requests, and a message that names one (#123) shows it in the same colors, to click. Type in the box and press Enter to message it (Shift+Enter for a new line). The box keeps the keyboard so you can type the next message; Escape gives it back to the game. If the thread is busy, your message steers it or queues, as in T3. If T3 refuses a message, it comes back to the box with the reason. During a run, the box's button is **Stop**, and it becomes **Send** as soon as you type or paste something. If the same run is still working a minute after you click **Stop**, **Force Stop** lets you end its agent process.
 
@@ -90,7 +90,7 @@ Type /t3, click the T3 WoW minimap button, or bind a key under Options → Keybi
 ## What you need
 
 - Windows, with WoW: Forever in windowed or borderless windowed mode (exclusive fullscreen blocks screen capture).
-- T3 Code desktop 0.1.16, the stable release, running on the same PC or on another machine this PC can reach over the network (run t3wow.exe login --origin http://<host>:<port> once to point the companion at it). Threads on other machines also appear when you link those machines to T3.
+- T3 Code desktop 0.1.17, the stable release, running on the same PC or on another machine this PC can reach over the network (run t3wow.exe login --origin http://<host>:<port> once to point the companion at it). Threads on other machines also appear when you link those machines to T3.
 - The T3 WoW companion, t3wow.exe, from https://github.com/MatiasCiccone/t3wow/releases/latest.
 
 ## Setting up
@@ -150,6 +150,6 @@ Each UI session has 200 updates, and the companion only spends one when somethin
 - If you see "Waiting for the companion…", check that T3 WoW is running in the tray, that the game is windowed, and that nothing covers the top-left corner. **Open log** in the tray menu shows what the companion sees.
 - If you see "Slot addons blocked", enable the T3 WoW slot addons in the AddOns list at character select (the list in the game hides them). If a game patch changed the interface version, choose Match WoW's interface version in the companion's tray menu, then restart WoW.
 - If a button is greyed out and the window says it's off, check Commands from the game in the companion's tray menu. If it says to restart WoW, restart it: the game loads the key that signs its commands only when it starts.
-- If something behaves oddly after a T3 Code update, check your T3 Code version: T3 WoW is developed and tested against 0.1.16. When T3 Code is older, the companion's tray and the window's top line say to update it (in T3 Code, Settings > About > Check for Updates).
+- If something behaves oddly after a T3 Code update, check your T3 Code version: T3 WoW is developed and tested against 0.1.17. When T3 Code is older, the companion's tray and the window's top line say to update it (in T3 Code, Settings > About > Check for Updates).
 
 T3 WoW is MIT licensed, and its source is on GitHub: https://github.com/MatiasCiccone/t3wow. Bug reports go to its Issues there.
