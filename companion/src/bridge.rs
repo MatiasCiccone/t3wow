@@ -622,6 +622,10 @@ const GENERATE_TITLE_SINCE: [u64; 3] = [0, 1, 12];
 
 const FORCE_STOP_SINCE: [u64; 3] = [0, 1, 16];
 
+/// The first T3 whose sends with attachments take `clientRequestId` (T3 Code 0.1.17). They
+/// go only to this server's own threads, so only its version counts.
+const ATTACHMENTS_KEY_SINCE: [u64; 3] = [0, 1, 17];
+
 /// Whether a T3 that reports this server version is `since` or later. A version that
 /// doesn't read as numbers (none, from a T3 too old to say) isn't.
 fn runs_at_least(version: &str, since: [u64; 3]) -> bool {
@@ -1162,6 +1166,10 @@ pub struct Bridge {
     /// This UI session's sends from the game (their command number) and the message id T3
     /// answered each with.
     sent_messages: Vec<(u64, String)>,
+    /// Recent sends with pasted images, by request id: what went to T3 and its answer. A
+    /// command the game sends again after a /reload or a crash finds its images gone from
+    /// the box, so it goes out from here instead.
+    image_sends: Vec<(String, Value, Value)>,
     /// Threads T3 is stopping at the game's word ("env:id").
     stopping: HashMap<String, PendingStop>,
     /// Why signals stopped (this game process used every signal file, or they can't be
@@ -2108,6 +2116,9 @@ const KEYS_HIDDEN: &str = UNPROVEN_PASTE;
 const NO_IMAGE: &str = "the clipboard holds no image";
 /// Sends remembered until T3 shows their message.
 const SENT_KEPT: usize = 16;
+/// Sends with pasted images remembered for a command the game sends again: a crash can bring
+/// back one queued at the last /reload, many sends ago.
+const IMAGE_SENDS_KEPT: usize = 256;
 /// How far T3's clock may be behind this PC's (it may run on another machine) for a message
 /// to still count as the one just sent.
 const SENT_CLOCK_SKEW_MS: i64 = 120_000;
@@ -2525,6 +2536,7 @@ impl Bridge {
             pending_ask: None,
             outcomes: Vec::new(),
             sent_messages: Vec::new(),
+            image_sends: Vec::new(),
             stopping: HashMap::new(),
             signals_out: None,
             signal_failures: 0,
@@ -2646,6 +2658,7 @@ impl Bridge {
         self.notes.clear();
         self.outcomes.clear();
         self.sent_messages.clear();
+        self.image_sends.clear();
         self.drafts.clear();
         self.sent.clear();
         self.list_errors.clear();
@@ -3094,6 +3107,9 @@ impl Bridge {
         // The images pasted for this message, if it is one.
         let draft = if kind == "new" { "new".to_string() } else { format!("{}:{id}", str_of(&command["e"])) };
         let with_images = matches!(kind.as_str(), "send" | "new") && self.drafts.get(&draft).is_some_and(|d| !d.is_empty());
+        // A command run again finds its images gone from the box. One with images in it is new,
+        // even if a crash gave its number out before.
+        let image_send = (kind == "send" && !with_images).then(|| self.image_sends.iter().find(|(request, _, _)| *request == request_id).cloned()).flatten();
         let mut started: Option<String> = None;
         let mut stop_state: Option<&str> = None;
         // A command the game hears the outcome of even when it went through.
@@ -3123,7 +3139,7 @@ impl Bridge {
                         self.open_detail(&env, &id, first, last)?;
                     }
                 }
-                "send" if !id.is_empty() && (!message.is_empty() || with_images) => {
+                "send" if !id.is_empty() && (!message.is_empty() || with_images || image_send.is_some()) => {
                     // T3's /clear: this message starts a fresh provider session in the thread.
                     let fresh = command["fc"] == true;
                     if fresh && !self.fresh_context_on(&env) {
@@ -3136,15 +3152,27 @@ impl Bridge {
                     if with_images && !env_arg.is_empty() {
                         return Err(T3Error::Other("T3 can't send pasted images to a thread on another machine: their × takes them back".into()));
                     }
-                    if with_images {
-                        // T3's send with attachments has no mode or retry key: it starts an
-                        // idle thread, and steers or queues on a busy one, as a send does.
+                    if let Some((_, args, sent)) = image_send {
+                        // Sent before: a T3 that took its key answers with the same message,
+                        // and an older one would send it again, so it isn't asked.
+                        let sent = if args["clientRequestId"].is_string() { self.client.call("t3_thread_send_attachments", args)? } else { sent };
+                        if !message.is_empty() {
+                            self.remember_message(&command, &sent);
+                        }
+                    } else if with_images {
+                        // T3's send with attachments has no mode: it starts an idle thread, and
+                        // steers or queues on a busy one, as a send does.
                         let attachments = self.upload_draft(&draft)?;
                         let mut args = json!({ "threadId": id, "attachments": attachments });
                         if !message.is_empty() {
                             args["message"] = json!(message);
                         }
-                        let sent = match self.client.call("t3_thread_send_attachments", args) {
+                        if self.runs_at_least_on(&env, ATTACHMENTS_KEY_SINCE) {
+                            // Its own key, kept with it for a replay: a new send under a number
+                            // a crash gave out again isn't refused as the old one changed.
+                            args["clientRequestId"] = json!(format!("{request_id}:{}", self.now_ms()));
+                        }
+                        let sent = match self.client.call("t3_thread_send_attachments", args.clone()) {
                             Ok(sent) => sent,
                             Err(error) => {
                                 self.discard_uploads(&attachments);
@@ -3155,6 +3183,10 @@ impl Bridge {
                         if !message.is_empty() {
                             self.remember_message(&command, &sent);
                         }
+                        self.image_sends.retain(|(request, _, _)| *request != request_id);
+                        self.image_sends.push((request_id.clone(), args, sent));
+                        let excess = self.image_sends.len().saturating_sub(IMAGE_SENDS_KEPT);
+                        self.image_sends.drain(..excess);
                     } else {
                         let mut args = json!({ "threadId": id, "message": message, "mode": "auto", "clientRequestId": request_id });
                         if fresh {

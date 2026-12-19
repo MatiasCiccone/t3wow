@@ -52,12 +52,18 @@ struct FakeT3 {
     generating: Mutex<Option<(String, String, i64)>>,
     /// The pending request's questions, as T3 reads them.
     asked: Mutex<Value>,
+    /// Messages sent with attachments, and the keyed ones by key with what each sent.
+    attachment_messages: Mutex<Vec<Value>>,
+    attachment_keys: Mutex<HashMap<String, (Value, Value)>>,
 }
 
 /// Inputs T3 added after the T3 Code the tool fixture was recorded from, by tool, and the
 /// version that added each: a machine on an older T3 refuses them as it does any input it
 /// doesn't know, and so does this server passing a call on to a linked machine.
-const NEWER_INPUTS: [(&str, &str, [u64; 3]); 1] = [("t3_thread_launch", "generateTitle", [0, 1, 12])];
+const NEWER_INPUTS: [(&str, &str, [u64; 3]); 2] = [
+    ("t3_thread_launch", "generateTitle", [0, 1, 12]),
+    ("t3_thread_send_attachments", "clientRequestId", [0, 1, 17]),
+];
 
 /// How long T3 takes to generate a launched thread's title.
 const TITLE_GENERATION_MS: i64 = 4_000;
@@ -131,6 +137,8 @@ impl FakeT3 {
             runs: Mutex::new(json!([])),
             fail_offset_once: Mutex::new(None),
             generating: Mutex::new(None),
+            attachment_messages: Mutex::new(Vec::new()),
+            attachment_keys: Mutex::new(HashMap::new()),
             asked: Mutex::new(json!([
                 { "id": "Which color?", "header": "Color", "question": "Which color?", "multiSelect": false,
                   "options": [{ "label": "Red", "description": "Warm" },
@@ -312,7 +320,26 @@ impl T3 for FakeT3 {
                 return Err(T3Error::Other("Nothing was sent: this subagent is read-only.".into()));
             }
             "t3_thread_send" => json!({ "threadId": args["threadId"], "messageId": format!("message:{}", str_of(&args["message"])), "delivery": "started" }),
-            "t3_thread_send_attachments" => json!({ "threadId": args["threadId"], "messageId": format!("attachment:{}", str_of(&args["message"])), "status": "started" }),
+            // As T3 Code 0.1.17: a send whose key T3 has seen sends nothing and answers as the
+            // first did, or is refused if it asks for something else.
+            "t3_thread_send_attachments" => {
+                let mut asked = args.clone();
+                let key = asked.as_object_mut().unwrap().remove("clientRequestId");
+                let mut keys = self.attachment_keys.lock().unwrap();
+                match key.as_ref().and_then(|key| keys.get(str_of(key))) {
+                    Some((first, sent)) if *first == asked => sent.clone(),
+                    Some(_) => return Err(T3Error::Other("This clientRequestId was already used for another send. Use a new key for a new message.".into())),
+                    None => {
+                        let mut messages = self.attachment_messages.lock().unwrap();
+                        messages.push(asked.clone());
+                        let sent = json!({ "threadId": args["threadId"], "messageId": format!("attachment:{}", str_of(&args["message"])), "status": "started" });
+                        if let Some(key) = key {
+                            keys.insert(str_of(&key).to_string(), (asked, sent.clone()));
+                        }
+                        sent
+                    }
+                }
+            }
             "orchestrator_capabilities" => self.capabilities.lock().unwrap().clone(),
             // As T3 answers: a thread's settings, or a sequence number for a change, which
             // replaces the whole selection, options and all.
@@ -4811,6 +4838,67 @@ fn a_paste_right_after_ctrl_v_in_wow_shows_above_the_box_and_goes_with_the_messa
     rig.bridge.tick();
     assert_eq!(rig.t3.calls_to("t3_thread_send").len(), 1);
     assert_eq!(rig.t3.calls_to("t3_thread_send_attachments").len(), 1);
+}
+
+/// A rig on T3 Code `version` that pasted an image into t1's box, sent `send` with it, and
+/// had the game send it again.
+fn sent_with_image(version: &'static str, send: &Value) -> (Rig, Arc<Mutex<(u64, i64)>>) {
+    let (mut rig, presses) = paste_rig(50_000_000, 1920, 1080, 5000);
+    rig.t3.versions.lock().unwrap().insert("local".to_string(), version);
+    rig.advance(61_000);
+    rig.bridge.tick();
+    press(&rig, &presses);
+    rig.advance(300);
+    rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 2, "im": 1, "q": [{ "s": 2, "t": "paste", "d": "local:t1" }] }));
+    rig.bridge.tick();
+    rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 3, "q": [send] }));
+    rig.bridge.tick();
+    assert_eq!(rig.t3.attachment_messages.lock().unwrap().len(), 1);
+    // Run, but the ack never reached the game before a /reload, or a crash rolled it back:
+    // the new UI session draws it again.
+    rig.frame(json!({ "k": "c1", "u": "ui2", "n": 0, "l": 1, "im": 1, "q": [send] }));
+    rig.advance(5000);
+    rig.bridge.tick();
+    (rig, presses)
+}
+
+#[test]
+fn a_message_with_images_run_again_goes_to_t3_with_the_same_key_and_is_sent_once() {
+    // Images alone: no words for an ordinary send to carry either.
+    let send = json!({ "s": 3, "t": "send", "e": "local", "id": "t1" });
+    let (mut rig, presses) = sent_with_image("0.1.17", &send);
+    // The same uploads under the same key: T3 answers with the message it already sent.
+    let sends = rig.t3.calls_to("t3_thread_send_attachments");
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[0], sends[1]);
+    assert!(sends[0]["clientRequestId"].as_str().unwrap().starts_with("t3wow:c1:3:"), "{}", sends[0]);
+    assert_eq!(rig.t3.attachment_messages.lock().unwrap().len(), 1);
+    assert_eq!(rig.t3.calls_to("t3_attachment_prepare_upload").len(), 1);
+
+    // A crash gives the same numbers out again, to the same image pasted and sent the same
+    // way: it goes out, under a key of its own.
+    rig.advance(1000);
+    press(&rig, &presses);
+    rig.advance(300);
+    rig.frame(json!({ "k": "c1", "u": "ui3", "n": 0, "l": 2, "im": 1, "q": [{ "s": 2, "t": "paste", "d": "local:t1" }] }));
+    rig.bridge.tick();
+    rig.frame(json!({ "k": "c1", "u": "ui3", "n": 0, "l": 3, "im": 1, "q": [send] }));
+    rig.bridge.tick();
+    let sends = rig.t3.calls_to("t3_thread_send_attachments");
+    assert_eq!(sends.len(), 3);
+    assert_ne!(sends[2]["clientRequestId"], sends[0]["clientRequestId"]);
+    assert_eq!(rig.t3.attachment_messages.lock().unwrap().len(), 2);
+    assert_eq!(rig.t3.calls_to("t3_attachment_prepare_upload").len(), 2);
+}
+
+#[test]
+fn an_older_t3_gets_no_key_and_a_message_with_images_run_again_isnt_sent_again() {
+    let (rig, _) = sent_with_image("0.1.16", &json!({ "s": 3, "t": "send", "e": "local", "id": "t1", "m": "what's this?" }));
+    let sends = rig.t3.calls_to("t3_thread_send_attachments");
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert!(sends[0]["clientRequestId"].is_null(), "{}", sends[0]);
+    assert!(rig.t3.calls_to("t3_thread_send").is_empty(), "went again as words alone");
+    assert!(rig.bridge.sent_messages.contains(&(3, "attachment:what's this?".to_string())));
 }
 
 #[test]
