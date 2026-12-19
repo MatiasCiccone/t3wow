@@ -203,6 +203,101 @@ fn pull_request_links(thread: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// The game icons (file ids, all from the original game so every client has them) that
+/// stand in for the Lucide icons T3 0.1.17 draws on a group's heading, where one plainly
+/// matches. Any other icon gets `GROUP_ICON_DEFAULT`, a bag: the game can't draw Lucide's
+/// shapes, nor an emoji.
+const GROUP_ICONS: [(&str, u32); 52] = [
+    ("axe", 132392),                 // INV_Axe_01
+    ("backpack", 133633),            // INV_Misc_Bag_08
+    ("bandage", 133685),             // INV_Misc_Bandage_15
+    ("banknote", 133784),            // INV_Misc_Coin_01
+    ("bell", 133706),                // INV_Misc_Bell_01
+    ("bell-ring", 133706),           // INV_Misc_Bell_01
+    ("bomb", 133710),                // INV_Misc_Bomb_02
+    ("book", 133741),                // INV_Misc_Book_09
+    ("book-open", 133741),           // INV_Misc_Book_09
+    ("box", 132761),                 // INV_Crate_01
+    ("circle-dollar-sign", 133784),  // INV_Misc_Coin_01
+    ("clock", 134376),               // INV_Misc_PocketWatch_01
+    ("cog", 134063),                 // INV_Misc_Gear_01
+    ("coins", 133784),               // INV_Misc_Coin_01
+    ("credit-card", 133784),         // INV_Misc_Coin_01
+    ("crown", 132767),               // INV_Crown_01
+    ("dollar-sign", 133784),         // INV_Misc_Coin_01
+    ("drum", 133841),                // INV_Misc_Drum_01
+    ("egg", 132832),                 // INV_Egg_01
+    ("feather", 132914),             // INV_Feather_01
+    ("fish", 133888),                // INV_Misc_Fish_02
+    ("flame", 135805),               // Spell_Fire_Fire
+    ("flask-conical", 136240),       // Trade_Alchemy
+    ("flask-round", 136240),         // Trade_Alchemy
+    ("flower", 133939),              // INV_Misc_Flower_02
+    ("flower-2", 133939),            // INV_Misc_Flower_02
+    ("gem", 134071),                 // INV_Misc_Gem_01
+    ("gift", 134140),                // INV_Misc_Gift_01
+    ("hammer", 136241),              // Trade_BlackSmithing
+    ("key", 134237),                 // INV_Misc_Key_03
+    ("key-round", 134237),           // INV_Misc_Key_03
+    ("leaf", 134181),                // INV_Misc_Herb_01
+    ("mail", 133471),                // INV_Letter_15
+    ("map", 134269),                 // INV_Misc_Map_01
+    ("package", 132761),             // INV_Crate_01
+    ("pickaxe", 136248),             // Trade_Mining
+    ("rocket", 132262),              // Ability_Mount_RocketMount
+    ("scroll", 134939),              // INV_Scroll_03
+    ("scroll-text", 134939),         // INV_Scroll_03
+    ("settings", 134063),            // INV_Misc_Gear_01
+    ("shield", 134952),              // INV_Shield_06
+    ("shovel", 134435),              // INV_Misc_Shovel_01
+    ("skull", 133730),               // INV_Misc_Bone_HumanSkull_01
+    ("sprout", 134181),              // INV_Misc_Herb_01
+    ("sword", 135274),               // INV_Sword_04
+    ("swords", 135274),              // INV_Sword_04
+    ("telescope", 134440),           // INV_Misc_Spyglass_01
+    ("test-tube", 136240),           // Trade_Alchemy
+    ("timer", 134376),               // INV_Misc_PocketWatch_01
+    ("wallet", 133784),              // INV_Misc_Coin_01
+    ("wand", 135463),                // INV_Wand_01
+    ("wrench", 134520),              // INV_Misc_Wrench_01
+];
+const GROUP_ICON_DEFAULT: u32 = 133639; // INV_Misc_Bag_10
+
+/// T3's icon colors, as its sidebar draws them in dark mode (Tailwind 4's 400 shades).
+const GROUP_COLORS: [(&str, &str); 18] = [
+    ("gray", "99a1af"),
+    ("red", "ff6467"),
+    ("orange", "ff8904"),
+    ("amber", "ffb900"),
+    ("yellow", "fdc700"),
+    ("lime", "9ae600"),
+    ("green", "05df72"),
+    ("emerald", "00d492"),
+    ("teal", "00d5be"),
+    ("cyan", "00d3f2"),
+    ("sky", "00bcff"),
+    ("blue", "51a2ff"),
+    ("indigo", "7c86ff"),
+    ("violet", "a684ff"),
+    ("purple", "c27aff"),
+    ("fuchsia", "ed6aff"),
+    ("pink", "fb64b6"),
+    ("rose", "ff637e"),
+];
+
+/// A group's icon (T3 0.1.17: Lucide, emoji or monogram) as the game draws it: a game icon's
+/// file id, and the color as "rrggbb" when T3 gives one the game knows. None for a group
+/// without an icon, as every group was before 0.1.17.
+fn group_icon(icon: &Value) -> Option<(u32, Option<&'static str>)> {
+    let kind = icon["kind"].as_str()?;
+    let file = match kind {
+        "lucide" => GROUP_ICONS.iter().find(|(name, _)| icon["name"] == *name).map_or(GROUP_ICON_DEFAULT, |(_, file)| *file),
+        _ => GROUP_ICON_DEFAULT,
+    };
+    let color = GROUP_COLORS.iter().find(|(name, _)| icon["color"] == *name).map(|(_, hex)| *hex);
+    Some((file, color))
+}
+
 /// Waiting on a question, a user action, an approval, or a card only T3 can answer.
 fn needs_you(status: &str) -> bool {
     status == "waiting" || status == ACTION || status == "approval" || status == CARD
@@ -6053,6 +6148,12 @@ impl Bridge {
                 if let (Some(id), Some(name)) = (t["group"]["id"].as_str(), t["group"]["name"].as_str()) {
                     entry["g"] = json!(id);
                     entry["gn"] = json!(plain(name, 160));
+                    if let Some((file, color)) = group_icon(&t["group"]["icon"]) {
+                        entry["gi"] = json!(file);
+                        if let Some(color) = color {
+                            entry["gc"] = json!(color);
+                        }
+                    }
                 }
                 // An agent made it: taken for a task delegated from another machine (or not
                 // read yet), the game keeps it out of Open while it's idle, as T3's sidebar
