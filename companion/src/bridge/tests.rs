@@ -1547,14 +1547,20 @@ fn only_a_background_wait_that_needs_the_user_says_needs_you_and_notifies() {
     check(4, "waiting", (1, 1));
     t3.threads.lock().unwrap()[0]["pendingRequestCount"] = json!(0);
     check(5, "action", (1, 1));
-    // The sign-in ended. Its mark is still in activity, but only the build remains.
-    t3.threads.lock().unwrap()[0]["pendingBackgroundTasks"].as_array_mut().unwrap().pop();
-    check(6, "running", (1, 1));
+    // A new wait behind the same question alerts once the question is answered.
+    t3.background_wait("deploy", true);
+    t3.threads.lock().unwrap()[0]["pendingRequestCount"] = json!(1);
+    check(6, "waiting", (1, 1));
+    t3.threads.lock().unwrap()[0]["pendingRequestCount"] = json!(0);
+    check(7, "action", (2, 1));
+    // The sign-in and the deploy ended. Their marks are still in activity, but only the build remains.
+    t3.threads.lock().unwrap()[0]["pendingBackgroundTasks"].as_array_mut().unwrap().truncate(1);
+    check(8, "running", (2, 1));
     // The agent can also clear a mark while it keeps waiting on the same task.
     t3.background_wait("build", true);
-    check(7, "action", (2, 1));
+    check(9, "action", (3, 1));
     t3.background_wait("build", false);
-    check(8, "running", (2, 1));
+    check(10, "running", (3, 1));
 }
 
 #[test]
