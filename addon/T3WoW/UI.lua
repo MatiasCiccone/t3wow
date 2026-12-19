@@ -425,14 +425,15 @@ end
 -- A dropdown: click it to open a list, pick one. Every dropdown is built here, so a reskin
 -- restyles them in one place. menu.entries() returns the list, asked again each time it
 -- opens: { text, value } entries can be picked (menu.pick(value), and menu.isSelected(value)
--- checks one), { text, note = true } lines can't (an empty list's note, a group's name). The
--- widget's SetLabel(text) sets what it shows closed; menu.above opens the list over it.
+-- checks one), { text, note = true } lines can't (an empty list's note, a group's name), and
+-- { separator = true } is a line between entries. The widget's SetLabel(text) sets what it
+-- shows closed; menu.above opens the list over it.
 -- The list is the addon's own, drawn in the theme: Blizzard's menus draw their own art,
 -- shared with every other addon, and UIDropDownMenu can taint the game's menus. One list
 -- serves every dropdown and opens under the one clicked; past 15 rows it scrolls.
 local dropdown
 do
-    local ROWS, ROW_HEIGHT, PAD = 15, 20, 4
+    local ROWS, ROW_HEIGHT, SEPARATOR_HEIGHT, PAD = 15, 20, 9, 4
     local list = CreateFrame("Frame", "T3WoWDropdownList", UIParent)
     list:SetFrameStrata("FULLSCREEN_DIALOG")
     list:SetFrameLevel(20)
@@ -476,6 +477,10 @@ do
         r:SetDisabledFontObject(Skin.fonts.small)
         r.check = Skin.Glyph(r, "check", 14, "accent", "OVERLAY")
         r.check:SetPoint("LEFT", 6, 0)
+        r.line = Skin.Line(r)
+        r.line:SetHeight(1)
+        r.line:SetPoint("LEFT", 6, 0)
+        r.line:SetPoint("RIGHT", -6, 0)
         r:SetScript("OnClick", function(self)
             local menu, value = owner and owner.menu, self.entry and self.entry.value
             list:Hide()
@@ -489,32 +494,36 @@ do
     local function open(dd)
         owner = dd
         local entries = dd.menu.entries()
-        local width = dd:GetWidth() or 0
+        local width, y, shownHeight = dd:GetWidth() or 0, 0, 0
         for index, entry in ipairs(entries) do
             local r = row(index)
+            local line = entry.separator == true
             r.entry = entry
-            r:SetText(entry.text)
-            r.checked = not entry.note and dd.menu.isSelected(entry.value) and true or false
+            r:SetText(entry.text or "")
+            r.checked = not (entry.note or line) and dd.menu.isSelected(entry.value) and true or false
             r.check:SetShown(r.checked)
-            r:SetEnabled(not entry.note)
+            r.line:SetShown(line)
+            r:SetEnabled(not (entry.note or line))
+            r:SetHeight(line and SEPARATOR_HEIGHT or ROW_HEIGHT)
             r:ClearAllPoints()
-            r:SetPoint("TOPLEFT", child, "TOPLEFT", 0, -(index - 1) * ROW_HEIGHT)
-            r:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -(index - 1) * ROW_HEIGHT)
+            r:SetPoint("TOPLEFT", child, "TOPLEFT", 0, -y)
+            r:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
             r:Show()
+            y = y + (line and SEPARATOR_HEIGHT or ROW_HEIGHT)
+            if index <= ROWS then shownHeight = y end
             -- A list filled in after opening must grow past the width of its loading row.
             local label = r:GetFontString()
             width = math.max(width, (label.GetUnboundedStringWidth and label:GetUnboundedStringWidth() or label:GetStringWidth() or 0) + 36)
         end
         for index = #entries + 1, #rows do rows[index]:Hide() end
         local scrolls = #entries > ROWS
-        local shown = math.min(#entries, ROWS)
-        list.scrollHeight = scrolls and shown * ROW_HEIGHT or false
+        list.scrollHeight = scrolls and shownHeight or false
         local bar = scroll.ScrollBar
         if type(bar) == "table" and bar.SetShown then bar:SetShown(scrolls) end
-        child:SetSize(width, math.max(1, #entries * ROW_HEIGHT))
+        child:SetSize(width, math.max(1, y))
         -- Room on the right for the scroll bar, which sits just outside the scroll frame.
         scroll:SetPoint("BOTTOMRIGHT", list, "BOTTOMRIGHT", -PAD - (scrolls and 12 or 0), PAD)
-        list:SetSize(width + 2 * PAD + (scrolls and 12 or 0), math.max(1, shown) * ROW_HEIGHT + 2 * PAD)
+        list:SetSize(width + 2 * PAD + (scrolls and 12 or 0), math.max(ROW_HEIGHT, shownHeight) + 2 * PAD)
         scroll:SetVerticalScroll(0)
         list:ClearAllPoints()
         if dd.menu.above then
@@ -762,13 +771,14 @@ end
 -- clock may not be the PC's. On a snoozed thread the clock wakes it. A settled thread has
 -- only Unsettle. As in T3 0.1.8, a thread waiting on a question can be snoozed (the question
 -- stays open; a newer one wakes it), but one waiting on an approval, or on a turn still
--- starting, has only Settle.
+-- starting, has only Settle. As in T3 0.1.17, on a Woke thread the clock is Woke's blue alarm,
+-- and its menu leads with Dismiss: the game's own Woke, as T3's tools don't carry T3's.
 do
     local Actions = {}
     UI.RowActions = Actions
     -- What an older companion, which lists no presets (inbox.snz), is asked for.
     local SNOOZE_FOR = { { "1 hour", 60 }, { "4 hours", 240 }, { "1 day", 1440 }, { "1 week", 10080 } }
-    local CUSTOM = "custom"
+    local CUSTOM, DISMISS = "custom", "dismiss"
     Actions.UNSNOOZABLE = { approval = true, preparing = true, queued = true, starting = true }
 
     local function command(kind, t, extra)
@@ -865,10 +875,16 @@ do
     end
 
     -- The presets the companion lists, on the PC's clock (label, then the time for one at a
-    -- fixed time), then Custom…; an older companion's are the game's own four.
+    -- fixed time), then Custom…; an older companion's are the game's own four. Dismiss first
+    -- on a Woke thread, then the presets while snoozing is allowed.
     local snoozeMenu = { isSelected = function() return false end }
     function snoozeMenu.entries()
         local list = {}
+        if snoozeMenu.woke then
+            list[1] = { text = "Dismiss Woke notification", value = DISMISS }
+            if blockedReason("snooze") then return list end
+            list[2] = { separator = true }
+        end
         if inbox and type(inbox.snz) == "table" then
             for _, c in ipairs(inbox.snz) do
                 if type(c) == "table" and type(c.k) == "string" and type(c.l) == "string" then
@@ -885,6 +901,10 @@ do
     -- The thread is the one clicked: its row may list another by the time one is picked.
     function snoozeMenu.pick(value)
         local t = snoozeMenu.thread
+        if value == DISMISS then
+            UI.Woke()[UI.Waits.Key(envIdOf(t.e), t.id)] = nil
+            return UI.Refresh(true)
+        end
         if value == CUSTOM then return Actions.OpenSnoozeBox(t) end
         command("snooze", t, type(value) == "string" and { k = value } or { mn = value })
     end
@@ -930,8 +950,9 @@ do
             local t = r.thread
             if not t then return end
             if t.sn then return command("unsnooze", t) end
-            if blockedReason("snooze") then return UI.Notice(blockedReason("snooze")) end
-            snoozeMenu.thread = t
+            local woke = UI.RowStatus(t) == UI.WOKE
+            if not woke and blockedReason("snooze") then return UI.Notice(blockedReason("snooze")) end
+            snoozeMenu.thread, snoozeMenu.woke = t, woke
             UI.OpenMenu(self, snoozeMenu)
         end)
         r.snoozeAction:SetPoint("RIGHT", r.settleAction, "LEFT", -2, 0)
@@ -955,11 +976,19 @@ do
         r.hovering = (t ~= nil and r:IsMouseOver()) and true or false
         if not r.hovering then return end
         paint(r.settleAction, t.set and "unsettle" or "settle", t.set and "Unsettle thread" or "Settle thread")
-        paint(r.snoozeAction, t.sn and "unsnooze" or "snooze", t.sn and "Wake thread" or "Snooze thread")
+        local woke = UI.RowStatus(t) == UI.WOKE
+        Skin.SetGlyphFile(r.snoozeAction.glyph, woke and "alarm" or "clock")
+        if woke then
+            r.snoozeAction.tip = "Woke from snooze"
+            r.snoozeAction:SetEnabled(true)
+            Skin.SetGlyphColor(r.snoozeAction.glyph, { hexColor(UI.WOKE[2]) })
+        else
+            paint(r.snoozeAction, t.sn and "unsnooze" or "snooze", t.sn and "Wake thread" or "Snooze thread")
+        end
         local drawn = UI.GlyphKnown(r.snoozeAction.glyph)
         r.snoozeAction.glyph:SetShown(drawn)
         r.snoozeAction.short:SetShown(not drawn)
-        local snoozable = t.sn or not (t.set or Actions.UNSNOOZABLE[t.s])
+        local snoozable = woke or t.sn or not (t.set or Actions.UNSNOOZABLE[t.s])
         r.snoozeAction:SetShown(snoozable and true or false)
         r.settleAction.label:SetText(t.set and "Unsettle" or "Settle")
         local width = math.ceil(r.settleAction.label:GetStringWidth() or 0) + 19
@@ -1082,7 +1111,8 @@ end
 -- A snoozed thread that came back and you haven't opened since: T3's Woke. T3's tools don't
 -- say when a thread woke or what you've read, so this is what the game saw snoozed and then
 -- awake: a thread it never saw snoozed can't say Woke, and opening one in T3 doesn't clear it.
-UI.WOKE = { "Woke", "fbbf24", "alarm" }
+-- In T3's info blue since 0.1.17, the color of a snoozed thread's wake time.
+UI.WOKE = { "Woke", "60a5fa", "alarm" }
 function UI.Woke()
     T3WoWDB = T3WoWDB or {}
     T3WoWDB.woke = T3WoWDB.woke or {}
