@@ -159,7 +159,7 @@ impl FakeT3 {
         threads[0]["updatedAt"] = json!(updated_at);
     }
 
-    /// T3 0.1.16 lists and reads the awaited tasks without their user-action marks.
+    /// T3 0.1.17 still lists and reads the awaited tasks without their user-action marks.
     /// Only the completed tool call in activity says which ones need the user.
     fn background_wait(&self, id: &str, needs_user: bool) {
         let mut activity = self.activity.lock().unwrap();
@@ -1519,7 +1519,7 @@ fn a_running_fork_doesnt_make_the_thread_it_came_from_wait() {
 }
 
 #[test]
-fn only_a_background_wait_that_needs_the_user_shows_input_and_notifies() {
+fn only_a_background_wait_that_needs_the_user_says_needs_you_and_notifies() {
     let mut rig = Rig::new(6_500_000);
     rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [{ "s": 1, "t": "ui", "o": true }, { "s": 2, "t": "open", "id": "t1" }] }));
     rig.bridge.tick();
@@ -1532,22 +1532,27 @@ fn only_a_background_wait_that_needs_the_user_shows_input_and_notifies() {
         let snapshot = rig.bridge.snapshot();
         assert_eq!(snapshot["threads"][0]["s"], status);
         assert_eq!(snapshot["view"]["s"], status);
-        assert!(snapshot["view"]["ask"].is_null() && snapshot["view"]["approval"].is_null() && snapshot["view"]["card"].is_null());
-        assert_eq!(rig.bridge.events.iter().filter(|e| e["e"] == "local" && e["s"] == "waiting").count(), alerts);
+        assert!(snapshot["view"]["approval"].is_null() && snapshot["view"]["card"].is_null());
+        assert_eq!(rig.bridge.events.iter().filter(|e| e["e"] == "local" && e["s"] == "action").count(), alerts);
     };
     t3.background_wait("build", false);
     check(1, "running", 0);
     t3.background_wait("login", true);
-    check(2, "waiting", 1);
-    check(3, "waiting", 1);
+    check(2, "action", 1);
+    check(3, "action", 1);
+    // As in T3 0.1.17, an open question still says Input while the wait runs.
+    t3.threads.lock().unwrap()[0]["pendingRequestCount"] = json!(1);
+    check(4, "waiting", 1);
+    t3.threads.lock().unwrap()[0]["pendingRequestCount"] = json!(0);
+    check(5, "action", 1);
     // The sign-in ended. Its mark is still in activity, but only the build remains.
     t3.threads.lock().unwrap()[0]["pendingBackgroundTasks"].as_array_mut().unwrap().pop();
-    check(4, "running", 1);
+    check(6, "running", 1);
     // The agent can also clear a mark while it keeps waiting on the same task.
     t3.background_wait("build", true);
-    check(5, "waiting", 2);
+    check(7, "action", 2);
     t3.background_wait("build", false);
-    check(6, "running", 2);
+    check(8, "running", 2);
 }
 
 #[test]

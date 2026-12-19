@@ -66,6 +66,16 @@ return "ok"
 `, { ui: true });
 });
 
+test("a thread whose agent waits on a sign-in notifies too, says Needs you, and counts in the connect line", () => {
+  runGame(`${HELPERS}
+update({ thread("t1", "action") })
+assert(count() == 1, "no notification")
+assert(top().head.text:find("Needs you", 1, true), top().head.text)
+assert(said("1 thread needs you") == 1, "the connect line leaves it out")
+return "ok"
+`, { ui: true });
+});
+
 test("a thread waiting on a card only T3 can answer (a secret) notifies like an approval", () => {
   runGame(`${HELPERS}
 update({ thread("t1", "card") })
