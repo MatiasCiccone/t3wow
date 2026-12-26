@@ -5043,7 +5043,9 @@ do
         return string.char(224 + floor(syllable / 4096), 128 + floor(syllable / 64) % 64, 128 + syllable % 64)
     end
 
-    local function searchText(text, machine)
+    -- folds: "all" as T3 folds a machine's name, "latin" as its foldSearchText does, which
+    -- leaves the marks of other scripts; nil keeps every mark.
+    local function searchText(text, folds)
         if not text:find("[\128-\255]") then return text:lower() end
         if not lower then
             lower, compose, fold = readPairs(data.lower), {}, readPairs(data.fold)
@@ -5058,8 +5060,11 @@ do
             local combined = previous and (compose[previous .. c] or hangul(previous, c))
             if combined then result[#result] = combined else result[#result + 1] = c end
         end
-        if machine then
-            for i, c in ipairs(result) do result[i] = fold[c] or c end
+        if folds then
+            for i, c in ipairs(result) do
+                local base = fold[c]
+                if base and (folds == "all" or base:find("^[a-z]$") or base == "σ") then result[i] = base end
+            end
         end
         return table.concat(result)
     end
@@ -5152,10 +5157,17 @@ do
     end
 
     -- Like providerSkillSearch: search the name and label first, descriptions next,
-    -- then abbreviations of the name or label (gfc for gh-fix-ci).
-    local function skillScore(item, q)
-        local pick = item.pick
-        local best = fieldScore(item.key:lower(), q, 0, pick and pick.s and 100)
+    -- then abbreviations of the name or label (gfc for gh-fix-ci). Skills keep accents, as in
+    -- T3; a /command's name ignores them (folded is q without), but exactly as typed is first.
+    local function skillScore(item, q, folded)
+        local pick, name, best = item.pick, searchText(item.key), nil
+        local fuzzy = pick and pick.s and 100
+        if item.text:sub(1, 1) == "/" then
+            best = fieldScore(searchText(item.key, "latin"), folded, 0, fuzzy)
+            if best == 0 and name ~= q then best = 1 end
+        else
+            best = fieldScore(name, q, 0, fuzzy)
+        end
         if not pick or not pick.s then return best end
         local function score(value, base, fuzzy)
             if not value then return end
@@ -5170,14 +5182,14 @@ do
 
     local function matching(items, query, mark)
         local machine = mark == "@"
-        local q, found = searchText(query, machine), {}
+        local q, folded, found = searchText(query, machine and "all"), searchText(query, "latin"), {}
         for _, item in ipairs(items) do
             if q == "" then
                 item.rank = 0
             elseif machine then
-                item.rank = searchText(item.key, true):find(q, 1, true)
+                item.rank = searchText(item.key, "all"):find(q, 1, true)
             else
-                item.rank = skillScore(item, q)
+                item.rank = skillScore(item, q, folded)
             end
             if item.rank then found[#found + 1] = item end
         end
@@ -5212,7 +5224,8 @@ do
     -- most MAX_ROWS: { pv, id, name, provider }. Pure, for the tests.
     function Picker.Models(providers, query)
         local trim = function(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
-        local spaced = trim(query:gsub("[:/]+", " "))
+        local typed = searchText(query, "latin")
+        local spaced = trim(typed:gsub("[:/]+", " "))
         local unhyphenated = trim(spaced:gsub("%-+", " "))
         if #unhyphenated:gsub("%s+", "") < 2 then return {} end
         local candidates = {}
@@ -5222,23 +5235,26 @@ do
                     local name = tostring(model.t or model.id):gsub("||", "|")
                     candidates[#candidates + 1] = {
                         pv = p.id, id = model.id, name = tostring(model.t or model.id), provider = tostring(p.t or p.id),
-                        fields = { name:lower(), tostring(p.dk or p.id):lower(), tostring(p.t or p.id):gsub("||", "|"):lower() },
+                        fields = {
+                            searchText(name, "latin"), tostring(p.dk or p.id):lower(),
+                            searchText(tostring(p.t or p.id):gsub("||", "|"), "latin"), searchText(model.id, "latin"),
+                        },
                     }
                 end
             end
         end
         for _, words in ipairs(unhyphenated == spaced and { spaced } or { spaced, unhyphenated }) do
             local list = {}
-            for w in words:lower():gmatch("%S+") do list[#list + 1] = w end
+            for w in words:gmatch("%S+") do list[#list + 1] = w end
             local ranked = {}
             for order, c in ipairs(candidates) do
                 local haystack = table.concat(c.fields, " ")
-                local fields = { c.fields[1], c.fields[2], c.fields[3], haystack }
+                local fields = { c.fields[1], c.fields[2], c.fields[3], table.concat(c.fields, " ", 1, 3), c.fields[4] }
                 local literal = true
                 for _, w in ipairs(list) do literal = literal and startsWord(haystack, w) end
                 if literal then
                     local score = 0
-                    if table.concat(list, " ") == c.fields[1]:gsub("%s+", " ") then
+                    if typed == c.fields[4] or table.concat(list, " ") == c.fields[1]:gsub("%s+", " ") then
                         score = -1000
                     else
                         for _, w in ipairs(list) do
@@ -5316,8 +5332,9 @@ do
 
     -- The thread's machine's models for an @ query, best first, as T3 0.1.8 ranks them
     -- (composer-model-mentions): every word typed starts a word of the model's or provider's
-    -- name, and two letters at least. A pick writes @ and the model's name, which goes out
-    -- as model:<instance>/<model>: it names a model for the agent and switches nothing.
+    -- name or the model's ID, and two letters at least. A pick writes @ and the model's
+    -- name, which goes out as model:<instance>/<model>: it names a model for the agent and
+    -- switches nothing.
     local function models(query)
         local providers = Selectors.ProvidersOn(selected.env)
         local list, tokens = Picker.Models(providers, query), Picker.ModelTokens(providers, machineNames())
