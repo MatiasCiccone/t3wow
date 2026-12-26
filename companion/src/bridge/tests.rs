@@ -4892,6 +4892,110 @@ fn a_compaction_shows_as_a_line_where_t3_shows_it_once_it_is_done() {
     assert_eq!(items[2]["x"], "after it");
 }
 
+/// A compaction of run `run`, as T3's read gives it.
+fn compaction(position: u64, run: &str, status: &str) -> Value {
+    json!({
+        "position": position, "itemId": format!("c{position}"), "runId": run, "type": "compaction", "status": status,
+        "title": "Context compacted", "text": null, "updatedAt": "2026-11-06T10:00:30Z",
+    })
+}
+
+/// Thread t1 open in a game that draws rows and cards, with `activity` and the given runs.
+fn compaction_rig(start_ms: i64, activity: Vec<Value>, runs: Value) -> Rig {
+    let mut rig = fold_rig(start_ms, "completed", activity, runs);
+    rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 2, "wk": 1, "dc": 1, "q": [{ "s": 3, "t": "open", "id": "t1" }] }));
+    rig.bridge.tick();
+    rig
+}
+
+const COMPACTED: &str = "Context compacted";
+
+#[test]
+fn back_to_back_compactions_of_a_run_show_as_one_line_where_the_last_is() {
+    let ask = |last: Value| vec![said(0, "user_message", "go"), compaction(1, "r1", "completed"), last];
+    // T3 0.1.18 joins them; what the game doesn't draw (a failed one) is nothing between.
+    let mut activity = ask(compaction(2, "r1", "failed"));
+    activity.push(compaction(3, "r1", "completed"));
+    activity.push(in_run(said(4, "assistant_message", "done"), "r1"));
+    assert_eq!(texts(&compaction_rig(43_100_000, activity, json!([]))), ["go", COMPACTED, "done"]);
+    // Another run's is a line of its own.
+    assert_eq!(texts(&compaction_rig(43_200_000, ask(compaction(2, "r2", "completed")), json!([]))), ["go", COMPACTED, COMPACTED]);
+    // So is one after something shown: a message, a row, a card or a notice.
+    let task = json!({ "position": 2, "itemId": "task", "type": "subagent", "status": "completed", "title": "Review", "text": "ok", "updatedAt": "2026-11-06T10:00:30Z", "runId": "r1" });
+    for between in [in_run(said(2, "assistant_message", "on it"), "r1"), in_run(tool_item(2, "Read", None), "r1"), task, notice(2, "Usage limit", "Usage limit reached")] {
+        let mut activity = ask(between);
+        activity.push(compaction(3, "r1", "completed"));
+        let shown = texts(&compaction_rig(43_300_000, activity, json!([])));
+        assert_eq!(shown.len(), 4, "{shown:?}");
+        assert_eq!((shown[1].as_str(), shown[3].as_str()), (COMPACTED, COMPACTED));
+    }
+}
+
+#[test]
+fn compactions_read_apart_still_show_as_one_line() {
+    // The second one ends after the first was shown.
+    let activity = vec![said(0, "user_message", "go"), compaction(1, "r1", "completed"), compaction(2, "r1", "running")];
+    let mut rig = compaction_rig(43_400_000, activity, json!([]));
+    assert_eq!(texts(&rig), ["go", COMPACTED]);
+    rig.t3.activity.lock().unwrap().get_mut("t1").unwrap()[2]["status"] = json!("completed");
+    rig.t3.set("completed", "2026-11-06T10:04:00Z");
+    rig.advance(5_000);
+    rig.bridge.tick();
+    assert_eq!(rig.bridge.scan.as_ref().unwrap().compactions, [1, 2]);
+    assert_eq!(texts(&rig), ["go", COMPACTED]);
+
+    // Both are before the messages shown, until earlier ones are.
+    let mut activity = vec![said(0, "user_message", "go"), compaction(1, "r1", "completed"), compaction(2, "r1", "completed")];
+    activity.extend((3..3 + VIEW_MESSAGES as u64).map(|p| in_run(said(p, "assistant_message", &format!("m{p}")), "r1")));
+    let mut rig = compaction_rig(43_500_000, activity, json!([]));
+    assert_eq!(texts(&rig)[0], "m3");
+    rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 3, "wk": 1, "dc": 1, "q": [{ "s": 4, "t": "more" }] }));
+    rig.bridge.tick();
+    assert_eq!(texts(&rig)[..3], ["go", COMPACTED, "m3"]);
+}
+
+#[test]
+fn a_finished_turn_folds_every_compaction_but_its_last() {
+    let mut activity = a_turn();
+    activity.pop();
+    activity.insert(1, compaction(1, "r1", "completed"));
+    activity.push(compaction(5, "r1", "completed"));
+    activity.push(in_run(said(6, "assistant_message", "all done"), "r1"));
+    for (n, item) in activity.iter_mut().enumerate() {
+        item["position"] = json!(n);
+    }
+    let rig = compaction_rig(43_600_000, activity, json!([run_of("r1", "completed")]));
+    let items = view_items(&rig);
+    assert_eq!(texts(&rig), ["go", "Worked for 2m 47s", COMPACTED, "thinking it over", "working on it", "Read 1 file", COMPACTED, "all done"]);
+    assert_eq!(items[2]["f"], items[1]["w"]["l"]);
+    assert!(items[6]["f"].is_null() && items[7]["f"].is_null(), "{items:?}");
+
+    // One before a steer folds too when the work is all after it, as in T3.
+    let activity = vec![
+        said(0, "user_message", "go"),
+        compaction(1, "r1", "completed"),
+        in_run(said(2, "user_message", "check too"), "r1"),
+        in_run(tool_item(3, "Read", None), "r1"),
+        compaction(4, "r1", "completed"),
+        in_run(said(5, "assistant_message", "all done"), "r1"),
+    ];
+    let rig = compaction_rig(43_650_000, activity, json!([run_of("r1", "completed")]));
+    let items = view_items(&rig);
+    assert_eq!(items[2]["f"], items[1]["w"]["l"], "{items:?}");
+    assert_eq!((items[1]["x"].as_str(), items[2]["x"].as_str(), items[3]["x"].as_str()), (Some("Worked for 2m 47s"), Some(COMPACTED), Some("check too")));
+
+    // With nothing else to fold there is no row, and both show.
+    let activity = vec![
+        said(0, "user_message", "go"),
+        compaction(1, "r1", "completed"),
+        notice(2, "Usage limit", "Usage limit reached"),
+        compaction(3, "r1", "completed"),
+        in_run(said(4, "assistant_message", "all done"), "r1"),
+    ];
+    let rig = compaction_rig(43_700_000, activity, json!([run_of("r1", "completed")]));
+    assert_eq!(texts(&rig), ["go", COMPACTED, "Usage limit reached", COMPACTED, "all done"]);
+}
+
 #[test]
 fn without_an_addon_that_draws_cards_links_still_read_as_words_and_no_activity_is_read() {
     let mut rig = delegate_rig(42_000_000, false, "completed", "VERDICT: APPROVE");
