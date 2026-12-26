@@ -162,8 +162,8 @@ enum Typed {
 static AMPM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([ap])\.m\.?").unwrap());
 static PUNCTUATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[,.]+(\s|$)").unwrap());
 const UNITS: &str = r"(minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w)";
-static LENGTH: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^(?:\d+(?:\.\d+)?\s*{UNITS}\s*)+$")).unwrap());
-static LENGTH_PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(\d+(?:\.\d+)?)\s*{UNITS}")).unwrap());
+static LENGTH: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^(?:\d+(?:[.,]\d+)?\s*{UNITS}\s*)+$")).unwrap());
+static LENGTH_PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(\d+(?:[.,]\d+)?)\s*{UNITS}")).unwrap());
 static CLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$").unwrap());
 static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4})-(\d{2})-(\d{2})$").unwrap());
 
@@ -205,9 +205,9 @@ fn weekday_named(word: &str) -> Option<i64> {
 }
 
 /// Reads a typed time at `local_now` (local calendar seconds): a length of time ("45m",
-/// "3 hours", "1h30m", "2d"), a clock time ("5pm", "17:30": today, or tomorrow once that
-/// has passed), or a day with an optional time ("tomorrow", "fri 3pm", "2026-11-14 09:00";
-/// 9:00 when no time is given, 20:00 for "tonight"). A weekday whose time has passed today
+/// "3 hours", "1h30m", "1.5h" or "1,5h"), a clock time ("5pm", "17:30": today, or
+/// tomorrow once that has passed), or a day with an optional time ("tomorrow", "fri 3pm",
+/// "2026-11-14 09:00"; 9:00 when no time is given, 20:00 for "tonight"). A weekday whose time has passed today
 /// means next week's.
 fn parse_typed(text: &str, local_now: i64) -> Result<Typed, SnoozeError> {
     let lowered = text.to_lowercase();
@@ -226,7 +226,7 @@ fn parse_typed(text: &str, local_now: i64) -> Result<Typed, SnoozeError> {
     if LENGTH.is_match(&s) {
         let mut seconds = 0.0;
         for part in LENGTH_PART.captures_iter(&s) {
-            let amount: f64 = part[1].parse().map_err(|_| SnoozeError::Unreadable)?;
+            let amount: f64 = part[1].replace(',', ".").parse().map_err(|_| SnoozeError::Unreadable)?;
             let unit = match &part[2][..1] {
                 "m" => 60.0,
                 "h" => 3600.0,
@@ -468,6 +468,12 @@ mod tests {
         assert_eq!(at("in 2 hours"), Ok((10, 16, 30)));
         assert_eq!(at("1h30m"), Ok((10, 16, 0)));
         assert_eq!(at("1.5h"), Ok((10, 16, 0)));
+        // A decimal comma, as in T3's custom snooze since 0.1.18; other commas only separate.
+        assert_eq!(at("1,5h"), Ok((10, 16, 0)));
+        assert_eq!(at("1,5 hours"), Ok((10, 16, 0)));
+        assert_eq!(at("2,5d"), Ok((13, 2, 30)));
+        assert_eq!(at("1h, 30m"), Ok((10, 16, 0)));
+        assert_eq!(at("fri, 3pm"), Ok((13, 15, 0)));
         assert_eq!(at("an hour"), Ok((10, 15, 30)));
         assert_eq!(at("1 week"), Ok((17, 14, 30)));
         assert_eq!(at("90 MINS"), Ok((10, 16, 0)));
