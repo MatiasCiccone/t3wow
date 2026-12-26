@@ -4248,6 +4248,24 @@ return "ok"
 `);
 });
 
+test("/ finds commands with or without accents, the name as typed first", () => {
+  run(PICKER_HELPERS + `
+for _, name in ipairs({ "resume", "résumé", "ŁÓDŹ" }) do table.insert(PICKS[1].c, { n = name, c = true }) end
+table.insert(PICKS[1].c, { n = "resumer", s = true })
+openThread(1)
+for query, rows in pairs({
+  resume = "/resume /résumé $resumer", ["RÉSUMÉ"] = "/résumé /resume", ["re\u0301sume\u0301"] = "/résumé /resume",
+  ["résu"] = "/resume /résumé", lodz = "/ŁÓDŹ", ["compáct"] = "/compact", ["réview"] = "/review",
+}) do
+  write("/" .. query)
+  assert(T3WoWPicker.shown and listed() == rows, query .. ": " .. listed())
+end
+write("$réview")
+assert(not T3WoWPicker.shown, "a skill keeps accents")
+return "ok"
+`);
+});
+
 test("prices leave the picker closed even when they occur in skill names or descriptions", () => {
   run(PICKER_HELPERS + `
 table.insert(PICKS[1].c, { n = "5k-run", d = "5.99 10-20 40mn 1.2bn 5+tax 20/month 3/1M 10–$20 5k… 8/user/month", s = true })
@@ -4481,6 +4499,23 @@ assert(names("lu") == "Luna,GPT-6 Luna,Star", names("lu"))
 assert(names("labs") == "Star", names("labs"))
 assert(names("l") == "", "one letter")
 assert(names("gpt-6") == "GPT-6 Luna", names("gpt-6"))
+-- By its ID: in full it ranks as an exact name does, in part after names and providers.
+local coded = {
+  { id = "codex", t = "Codex", m = { { id = "sol-fast", t = "gpt-6-sol Fast" }, { id = "gpt-6-sol", t = "Sol" }, { id = "x-1", t = "Café Pro" } } },
+  { id = "lab", t = "Pí", m = { { id = "moonshotai/kimi-k2.5-fast", t = "K2 Fast" }, { id = "moonshotai/kimi-k2.5", t = "K2" }, { id = "cyr", t = "Йод" } } },
+}
+local function found(query)
+  local out = {}
+  for _, m in ipairs(UI.Picker.Models(coded, query)) do out[#out + 1] = m.id end
+  return table.concat(out, ",")
+end
+assert(found("GPT-6-sol") == "gpt-6-sol,sol-fast", found("GPT-6-sol"))
+assert(found("gpt-6") == "sol-fast,gpt-6-sol", found("gpt-6"))
+assert(found("moonshotai/kimi-k2.5") == "moonshotai/kimi-k2.5,moonshotai/kimi-k2.5-fast", found("moonshotai/kimi-k2.5"))
+-- With or without accents, on Latin letters only.
+for _, query in ipairs({ "cafe", "CAFÉ", "cafe\u0301", "cafè-pro" }) do assert(found(query) == "x-1", query) end
+assert(found("pi") == "moonshotai/kimi-k2.5-fast,moonshotai/kimi-k2.5,cyr", found("pi"))
+assert(found("йод") == "cyr" and found("иод") == "", "another script's marks")
 -- At most eight.
 local many = { id = "p", t = "P", m = {} }
 for i = 1, 12 do many.m[i] = { id = "m" .. i, t = "Model " .. i } end
