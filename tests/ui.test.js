@@ -1749,6 +1749,29 @@ return "ok"
 `);
 });
 
+test("a moved thread's old copy says where it continues and can't be written to, before and after its read arrives", () => {
+  run(SHOWN + `
+local thread = { e = 1, id = "t1", t = "Thread", s = "completed", set = false, at = time(), p = "", mv = "Mac", ag = true }
+inboxWith(ENVS, { threads = { thread } })
+assert(showing("^Thread$"), "an agent-made copy, all that's listed of the thread, has no row")
+UI.Select(thread)
+assert(showing("^Continues on Mac · ") and showing("This thread continues on Mac%. This copy is read%-only%."), "its row's news doesn't show")
+assert(not find("Button", "Send").enabled, "can send before its read arrives")
+local view = { e = 1, id = "t1", t = "Thread", s = "completed", mv = "Mac", items = { { r = "a", x = "Done" } } }
+inboxWith(ENVS, { view = view })
+assert(shownString("Done") and showing("^Continues on Mac · ") and showing("This copy is read%-only"), "unlisted, it doesn't say where it continues")
+sent()
+typeText("go on")
+composer().scripts.OnEnterPressed(composer())
+assert(#queue() == 0 and typed() == "go on", "sent to the copy")
+-- One that didn't move takes messages, as before.
+thread.mv, view.mv = nil, nil
+inboxWith(ENVS, { threads = { thread }, view = view })
+assert(find("Button", "Send").enabled and not showing("ontinues on"), "an ordinary thread stayed read-only")
+return "ok"
+`);
+});
+
 test("a delegated task draws as a card among the messages: title, status and the start of its result", () => {
   run(SHOWN + `
 local thread = { e = 1, id = "t1", t = "Thread", s = "completed", set = false, at = time(), p = "" }
