@@ -227,8 +227,11 @@ UI.Companion = (IsMacClient and IsMacClient()) and {
 local function blockedReason(kind)
     local view = inbox and inbox.view
     local target = isSelectedView(view) and view or selected
-    if target and target.ro and (kind == "send" or kind == "answer" or kind == "script" or kind == "paste" or kind == "model") then
-        return "Read-only subagent. Message its parent thread."
+    if target and (kind == "send" or kind == "answer" or kind == "script" or kind == "paste" or kind == "model") then
+        -- mv: the machine it moved to. Its row says so before its read arrives.
+        local moved = target.mv or (selectedThread() or {}).mv
+        if moved then return format("This thread continues on %s. This copy is read-only.", moved) end
+        if target.ro then return "Read-only subagent. Message its parent thread." end
     end
     local trust = inbox and inbox.trust
     -- The companion follows only signed commands for anything that changes T3 (inbox.uns:
@@ -1258,7 +1261,7 @@ local function renderList()
             local key = t.e .. ":" .. t.par
             launched[key] = launched[key] or {}
             table.insert(launched[key], t)
-        elseif searching or t.g or t.pin or not (t.par or t.ag) or parent or t.set or inWorking(t.s) or UI.Waits.NeedsYou(t.s) then
+        elseif searching or t.g or t.pin or not (t.par or t.ag) or t.mv or parent or t.set or inWorking(t.s) or UI.Waits.NeedsYou(t.s) then
             table.insert(groups[groupOf(t)], t)
         end
     end
@@ -3967,6 +3970,8 @@ function renderView()
     if view and view.br and view.br ~= "" then
         meta = meta .. " · " .. view.br
     end
+    local moved = (view and view.mv) or (listed and listed.mv)
+    if moved then meta = format("Continues on %s · %s", moved, meta) end
     setViewMeta(meta, view and view.prs)
     if not view then
         flowStart(0)

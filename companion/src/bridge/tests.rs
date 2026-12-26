@@ -92,6 +92,10 @@ fn as_t3_lists(mut thread: Value) -> Value {
     if thread["relationshipToParent"] == "subagent" && thread["creationSource"] == "provider" {
         thread["readOnly"] = json!(true);
     }
+    // Since T3 0.1.18 the copy a finished move left behind names where the thread continues.
+    if let Some(handoff) = thread.as_object_mut().unwrap().remove("handoff").filter(|h| h["state"] == "departed") {
+        thread["movedTo"] = json!({ "environmentId": handoff["environmentId"], "label": handoff["label"], "threadId": handoff["threadId"] });
+    }
     if let Some(prs) = thread["pullRequests"].as_array().cloned() {
         let open: Vec<Value> = prs.iter().filter(|pr| pull_request_open(pr)).cloned().collect();
         thread["pullRequestCount"] = json!(prs.len());
@@ -347,6 +351,10 @@ impl T3 for FakeT3 {
             // T3 answers a send with the message it made, among other things.
             "t3_thread_send" if as_t3_lists(self.thread(&args["threadId"]))["readOnly"] == true => {
                 return Err(T3Error::Other("Nothing was sent: this subagent is read-only.".into()));
+            }
+            // It takes no new turn, with attachments or not; settle, snooze and the rest still work.
+            "t3_thread_send" | "t3_thread_send_attachments" if as_t3_lists(self.thread(&args["threadId"]))["movedTo"].is_object() => {
+                return Err(T3Error::Other(format!("This thread moved to {}. Continue it there.", str_of(&self.thread(&args["threadId"])["handoff"]["label"]))));
             }
             "t3_thread_send" => json!({ "threadId": args["threadId"], "messageId": format!("message:{}", str_of(&args["message"])), "delivery": "started" }),
             // As T3 Code 0.1.17: a send whose key T3 has seen sends nothing and answers as the
@@ -4793,6 +4801,72 @@ fn agents_opens_direct_children_on_the_threads_machine_even_past_the_first_page(
     let pages: Vec<_> = rig.t3.calls_to("t3_thread_list").into_iter().filter(|a| a["projectId"] == "p1").collect();
     assert_eq!(pages.len(), 4);
     assert!(pages.iter().all(|a| a["environmentId"] == "mac" && a["includeSubagents"] == true));
+}
+
+/// t1 as the copy a finished move to the Mac left behind.
+fn move_t1_to_the_mac(rig: &Rig) {
+    let mut threads = rig.t3.threads.lock().unwrap();
+    threads[0]["status"] = json!("completed");
+    threads[0]["updatedAt"] = json!("2026-11-06T10:05:00Z");
+    threads[0]["handoff"] = json!({ "state": "departed", "handoffId": "handoff:1", "environmentId": "mac", "label": "Mac", "threadId": "thread:import:1" });
+}
+
+#[test]
+fn a_moved_threads_old_copy_says_where_it_continues_and_takes_no_messages() {
+    let mut rig = Rig::new(41_000_000);
+    rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [{ "s": 1, "t": "ui", "o": true }, { "s": 2, "t": "open", "e": "local", "id": "t1" }] }));
+    rig.bridge.tick();
+    let before = rig.bridge.snapshot();
+    assert!(before["view"]["mv"].is_null() && before["threads"].as_array().unwrap().iter().all(|t| t["mv"].is_null()));
+
+    // It moves while it's open.
+    move_t1_to_the_mac(&rig);
+    rig.advance(15_000);
+    rig.bridge.tick();
+    let snapshot = rig.bridge.snapshot();
+    assert_eq!(snapshot["view"]["mv"], "Mac");
+    assert!(snapshot["view"]["ro"].is_null(), "it isn't a subagent");
+    let row = snapshot["threads"].as_array().unwrap().iter().find(|t| t["e"] == 1 && t["id"] == "t1").cloned().expect("nothing lists where it continues, so the copy stays");
+    assert_eq!(row["mv"], "Mac");
+
+    rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 2, "q": [{ "s": 3, "t": "send", "e": "local", "id": "t1", "m": "go" }, { "s": 4, "t": "settle", "e": "local", "id": "t1" }] }));
+    rig.bridge.tick();
+    let out = rig.bridge.snapshot()["out"].clone();
+    assert_eq!(out, json!([{ "s": 3, "ok": false, "x": "This thread continues on Mac. This copy is read-only." }]));
+    assert!(rig.t3.calls_to("t3_thread_send").is_empty());
+    assert_eq!(rig.t3.calls_to("t3_thread_organize").len(), 1, "T3 still settles it");
+}
+
+#[test]
+fn a_moved_threads_old_copy_leaves_the_list_once_the_thread_it_continues_as_is_listed() {
+    let mut rig = Rig::new(42_000_000);
+    move_t1_to_the_mac(&rig);
+    {
+        // Settled, it counts under Settled, where its copy no longer shows.
+        let mut copy = rig.t3.threads.lock().unwrap().remove(0);
+        copy["settled"] = json!(true);
+        rig.t3.settled.lock().unwrap().push(copy);
+        // T3 records an import as an agent's: with no branch and one run, it reads like a
+        // delegated task, which gets no row while it's idle.
+        rig.t3.threads.lock().unwrap().push(json!({
+            "threadId": "thread:import:1", "projectId": "p1", "title": "Fix tests", "status": "completed", "settled": false,
+            "createdBy": "agent", "creationSource": "mcp", "opening": "Fix the tests", "runCount": 1, "updatedAt": "2026-11-06T10:05:00Z",
+        }));
+    }
+    rig.frame(json!({ "k": "c1", "u": "ui1", "n": 0, "l": 1, "q": [{ "s": 1, "t": "ui", "o": true }] }));
+    rig.bridge.tick();
+    let snapshot = rig.bridge.snapshot();
+    assert!(snapshot["threads"].as_array().unwrap().iter().all(|t| t["id"] != "t1"), "{}", snapshot["threads"]);
+    assert_eq!(snapshot["settledTotal"], 0);
+    assert!(!marked_agent_made(&rig, "thread:import:1"), "neither copy would show");
+
+    // The Mac unlinked: the copy is all there is of it.
+    *rig.t3.links.lock().unwrap() = json!([]);
+    rig.advance(61_000);
+    rig.bridge.tick();
+    let snapshot = rig.bridge.snapshot();
+    assert!(snapshot["threads"].as_array().unwrap().iter().any(|t| t["id"] == "t1" && t["mv"] == "Mac"), "{}", snapshot["threads"]);
+    assert_eq!(snapshot["settledTotal"], 1);
 }
 
 /// A rig with thread t1 open: you asked (0), it delegated a review (1, `status`, with

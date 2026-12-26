@@ -2537,6 +2537,13 @@ fn fetch_list(client: &dyn T3, n: usize, cursor: Option<u64>, limit: usize, env_
     client.call("t3_thread_list", with_args(base, env_arg))
 }
 
+/// The machine a thread continues on, when this is the copy it left behind (T3 0.1.18).
+fn moved_to(thread: &Value) -> Option<String> {
+    let moved = thread["movedTo"].as_object()?;
+    let label = plain(moved.get("label").map_or("", str_of), 40);
+    Some(if label.is_empty() { "another machine".into() } else { label })
+}
+
 /// How many threads a list read so far holds.
 fn listed_count(list: &Value) -> usize {
     list["threads"].as_array().map_or(0, Vec::len)
@@ -3225,8 +3232,15 @@ impl Bridge {
             }]);
             return None;
         }
-        if shown.is_some_and(|v| v["ro"] == true) && matches!(kind.as_str(), "send" | "script" | "model" | "answer") {
-            return Some(json!({ "s": command["s"], "ok": false, "x": "This subagent is read-only. Message its parent thread." }));
+        if matches!(kind.as_str(), "send" | "script" | "model" | "answer") {
+            let refusal = match shown {
+                Some(v) if v["mv"].is_string() => Some(format!("This thread continues on {}. This copy is read-only.", str_of(&v["mv"]))),
+                Some(v) if v["ro"] == true => Some("This subagent is read-only. Message its parent thread.".into()),
+                _ => None,
+            };
+            if let Some(reason) = refusal {
+                return Some(json!({ "s": command["s"], "ok": false, "x": reason }));
+            }
         }
         // The images pasted for this message, if it is one.
         let draft = if kind == "new" { "new".to_string() } else { format!("{}:{id}", str_of(&command["e"])) };
@@ -4437,6 +4451,14 @@ impl Bridge {
     /// outside MCP client, stays out of Open while idle until its second run.
     fn find_launcher(&mut self, i: usize) -> Result<(), T3Error> {
         let Some((env, id, updated)) = self.listed_thread(i) else { return Ok(()) };
+        // A thread moved here from another machine: T3 records its import as an agent's, but
+        // lists it, and leaves the copy it came from out (`snapshot`).
+        if id.starts_with("thread:import:") {
+            if let Some(thread) = self.listed_mut().and_then(|l| l.threads.get_mut(i)) {
+                thread["ownRow"] = json!(true);
+            }
+            return Ok(());
+        }
         let key = format!("{env}:{id}");
         let stale = match self.launchers.get(&key) {
             None => true,
@@ -5395,6 +5417,9 @@ impl Bridge {
         if thread["readOnly"] == true {
             built["ro"] = json!(true);
         }
+        if let Some(machine) = moved_to(thread) {
+            built["mv"] = json!(machine);
+        }
         // What it runs on and with what permissions, for the selectors over the box.
         if let Some(cfg) = thread_settings(thread, read.config.as_ref()) {
             built["cfg"] = cfg;
@@ -6160,9 +6185,20 @@ impl Bridge {
                 project_title.insert(format!("{env}:{}", str_of(&p["id"])), str_of(&p["title"]).to_string());
             }
         }
+        // As in T3's lists, the copy a moved thread left behind shows only while the thread it
+        // continues as isn't listed too.
+        let continues_here = |t: &Value| {
+            let (env, id) = (str_of(&t["movedTo"]["environmentId"]), &t["movedTo"]["threadId"]);
+            id.is_string() && env_index(env) > 0 && self.threads.get(env).is_some_and(|list| list.iter().any(|other| other["threadId"] == *id))
+        };
+        let mut hidden_settled = 0;
         let mut threads: Vec<Value> = Vec::new();
         for (env, list) in self.threads.iter().filter(|(env, _)| env_index(env) > 0) {
             for t in list {
+                if continues_here(t) {
+                    hidden_settled += u64::from(t["settled"] == true);
+                    continue;
+                }
                 let mut entry = json!({
                     "e": env_index(env),
                     "id": str_of(&t["threadId"]),
@@ -6175,6 +6211,9 @@ impl Bridge {
                 }
                 if t["pinned"] == true {
                     entry["pin"] = json!(true);
+                }
+                if let Some(machine) = moved_to(t) {
+                    entry["mv"] = json!(machine);
                 }
                 if let (Some(id), Some(name)) = (t["group"]["id"].as_str(), t["group"]["name"].as_str()) {
                     entry["g"] = json!(id);
@@ -6303,7 +6342,7 @@ impl Bridge {
             .collect();
         out.insert("envs".into(), json!(envs));
         out.insert("threads".into(), json!(threads));
-        out.insert("settledTotal".into(), json!(self.settled_totals.values().sum::<u64>()));
+        out.insert("settledTotal".into(), json!(self.settled_totals.values().sum::<u64>().saturating_sub(hidden_settled)));
         // The groups with more threads than listed that Show more can still raise (left
         // out when there are none).
         let mut more = Map::new();
