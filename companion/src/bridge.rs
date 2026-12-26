@@ -1635,8 +1635,9 @@ fn format_duration(seconds: i64) -> String {
 }
 
 /// Folds each finished turn under a "Worked for" row, by T3's rules: all it did goes
-/// inside but its last message, its questions, whatever isn't a message, row or card (a
-/// picture, a compaction's line) and a task still running. An explicit Stop keeps the
+/// inside but its last message, its questions, its last compaction's line, whatever else
+/// isn't a message, row or card (a picture) and a task still running. A turn, or a part
+/// after a steer, with only compactions to fold stays open. An explicit Stop keeps the
 /// turn open until a newer run starts. Failed turns stay open. A folded item says
 /// `f`, the name of its row (whose `w.l` is the same). The turn still
 /// going is headed by a row saying since when (`w.live`); the game keeps its clock. A
@@ -1689,18 +1690,23 @@ fn fold_turns(all: &mut Vec<(u64, Value)>, positions: &[u64], activity: &RunActi
         let stopped = stop.explicit || (index == 0 && status == "interrupted");
         let is_message = |i: usize| all[i].0.is_multiple_of(2) && positions.contains(&(all[i].0 / 2));
         let last_message = members.iter().rposition(|i| is_message(*i));
+        let last_compaction = members.iter().rposition(|i| is_compaction(&all[*i].1));
         let hidden: Vec<usize> = members
             .iter()
             .enumerate()
             .filter(|(at, i)| {
                 let item = &all[**i].1;
+                if is_compaction(item) {
+                    return Some(*at) != last_compaction;
+                }
                 let (row, card) = (item["w"].is_object(), item["d"].is_object());
                 let inside = (is_message(**i) || row || card) && !item["w"]["q"].is_object() && item["d"]["s"] != "running";
                 Some(*at) != last_message && inside && (row || last_message.is_none_or(|last| *at < last))
             })
             .map(|(_, i)| *i)
             .collect();
-        if hidden.is_empty() {
+        let only_compactions = |inside: &[usize]| inside.iter().all(|i| is_compaction(&all[*i].1));
+        if only_compactions(&hidden) {
             continue;
         }
         // T3 uses the latest run's own clock. For an older stopped turn, count
@@ -1718,7 +1724,7 @@ fn fold_turns(all: &mut Vec<(u64, Value)>, positions: &[u64], activity: &RunActi
         for (n, start) in starts.iter().enumerate() {
             let part = &members[*start..starts.get(n + 1).copied().unwrap_or(members.len())];
             let inside: Vec<usize> = hidden.iter().copied().filter(|i| part.contains(i)).collect();
-            if inside.is_empty() {
+            if inside.is_empty() || (n > 0 && only_compactions(&inside)) {
                 continue;
             }
             // The first row keeps the whole turn's time, as T3's does.
@@ -1750,6 +1756,23 @@ fn fold_turns(all: &mut Vec<(u64, Value)>, positions: &[u64], activity: &RunActi
         let order = all.get(first).map_or(u64::MAX, |(order, _)| *order);
         all.insert(first, (order, row));
     }
+}
+
+fn is_compaction(item: &Value) -> bool {
+    item["rule"] == 1
+}
+
+/// Compactions of one run with nothing shown between them are one line, the last one's, as
+/// in T3.
+fn join_compactions(all: &mut Vec<(u64, Value)>, activity: &RunActivity) {
+    let run = |order: u64| activity.items.get(&(order / 2)).map(|(run, _)| run.as_str());
+    all.dedup_by(|next, kept| {
+        let joined = is_compaction(&next.1) && is_compaction(&kept.1) && run(next.0) == run(kept.0);
+        if joined {
+            std::mem::swap(next, kept);
+        }
+        joined
+    });
 }
 
 /// A message that is only its images, video or audio is just their pictures, lines or cards
@@ -5837,7 +5860,7 @@ impl Bridge {
             placed.extend(rows);
         }
         let work_ok = self.work_ok;
-        let run_at = self.scan.as_ref().filter(|_| work_ok).map(|scan| scan.runs.clone()).unwrap_or_default();
+        let run_at = self.scan.as_ref().map(|scan| scan.runs.clone()).unwrap_or_default();
         let Some(read) = self.view_read() else { return };
         read.again |= again;
         if let Some(built) = read.built.as_mut().filter(|_| !placed.is_empty() || work_ok) {
@@ -5845,6 +5868,7 @@ impl Bridge {
             let mut all: Vec<(u64, Value)> = read.positions.iter().map(|p| p * 2).zip(items).collect();
             all.extend(placed);
             all.sort_by_key(|(order, _)| *order);
+            join_compactions(&mut all, &run_at);
             if work_ok {
                 fold_turns(&mut all, &read.positions, &run_at, &read.runs);
             }
