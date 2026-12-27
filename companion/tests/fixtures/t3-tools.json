@@ -1,5 +1,5 @@
 {
-  "t3": "0.1.17",
+  "t3": "0.1.18",
   "tools": {
     "list_thread_pull_requests": {
       "inputs": {
@@ -143,6 +143,7 @@
         "settled": [],
         "snoozed": [],
         "includeSubagents": [],
+        "archived": [],
         "cursor": [],
         "limit": []
       },
